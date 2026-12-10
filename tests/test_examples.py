@@ -64,8 +64,18 @@ def test_memory_persists_between_runs():
     answer = run("memory.py", "ask", "Suggest a dinner for Saturday")      # a new process
     assert "From memory: - The user is called Ada. - Ada is vegetarian and prefers metric units." in answer
     assert "Ada is vegetarian" in run("memory.py", "show")
+
+
+def test_saved_facts_are_found_by_search_in_a_later_run():
+    run("memory.py", "note", "My sister Ines visits on 14 March")
+    run("memory.py", "note", "The car is due for its service in May")
+    found = run("memory.py", "find", "When is Ines coming?")              # a new process
+    assert "I found: [memory m-" in found and "Ines visits on 14 March" in found
+    assert "car" not in found.splitlines()[-1]
+    shown = run("memory.py", "show")
+    assert "saved facts" in shown and "The car is due" in shown
     run("memory.py", "reset")
-    assert "(memory is empty)" in run("memory.py", "show")
+    assert "(none)" in run("memory.py", "show")
 
 
 def test_always_on_takes_follow_ups_mid_thought():

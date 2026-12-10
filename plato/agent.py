@@ -43,6 +43,7 @@ from plato.context import (
 )
 from plato.inbox import Event, Inbox
 from plato.executor import Executor, StopRun, uncaptured
+from plato.memory import Memory, Recall
 from plato.model import Model
 from plato.schedule import Schedule, Schedules
 from plato.should_respond import ArtifactView, Decision, Participant, Policy, should_respond
@@ -60,6 +61,7 @@ class Config:
     wrap_up_steps: int = 5
     history_max_messages: int = 40
     output_cap: int = 8_000
+    core_memory_chars: int = 4_000
 
 
 @dataclass
@@ -114,6 +116,7 @@ class Agent:
         agent_id: str = "agent",
         human_id: str = "user",
         on_event: Callable[[str, dict], None] | None = None,
+        recall: Recall | None = None,
     ) -> None:
         self.ws = workspace if isinstance(workspace, Workspace) else Workspace(workspace)
         self.model = model
@@ -124,6 +127,8 @@ class Agent:
         self.inbox = Inbox(self.ws.root / "inbox.jsonl")
         # Things to do later; each comes into the inbox when due.
         self.schedules = Schedules(self.ws.root / "schedules.json")
+        # Core memory (always shown) + saved facts and the workspace (searched on demand).
+        self.memory = Memory(self.ws, recall, self.cfg.core_memory_chars)
         self.agent_id, self.human_id = agent_id, human_id
         # per-wake state, read by channels
         self._actions: list[dict] = []
@@ -295,7 +300,8 @@ class Agent:
         upcoming = self.schedules.render()
         if upcoming:
             standing.append("--- schedules (upcoming) ---\n" + upcoming)
-        context = build_wake_context(ws, inbox, channels=self.channels, standing=standing)
+        context = build_wake_context(ws, inbox, channels=self.channels, standing=standing,
+                                     memory_note=self.memory.summary())
         # No input (continuing open todos) → nothing to answer, nothing held back.
         self._live = self._live_channels(inbox) if inbox else None
         messages = [{"role": "system", "content": self.system_prompt}, {"role": "user", "content": context}]
@@ -619,13 +625,34 @@ class Agent:
                 return f"cancelled {schedule_id}"
             return f"[no schedule {schedule_id!r}] list_schedules() shows the ids"
 
-        @reg.tool(group="Memory & web")
-        def remember(fact: str) -> str:
-            """Save a durable fact to memory (shown on every wake)."""
-            ws.remember(fact)
-            return "remembered"
+        @reg.tool(group="Memory")
+        def remember(fact: str, core: bool = False) -> str:
+            """Save a fact for later; find it again with recall().
 
-        @reg.tool(group="Memory & web")
+            Args:
+                fact: One self-contained fact, e.g. "Ada's sister Ines visits on 14 March".
+                core: True for the few facts needed on every wake (who the user is, standing preferences). Core memory is shown each wake and has a size limit.
+            """
+            return self.memory.remember(fact, core)
+
+        @reg.tool(group="Memory")
+        def recall(query: str, limit: int = 8, source: str | None = None) -> str:
+            """Search saved facts, core memory, your files, your full log and past conversations.
+
+            Args:
+                query: Keywords, e.g. "Ines visit March". Results are ranked by matching words.
+                limit: How many results to return.
+                source: Only search one place: "memory", "core memory", "files", "log", or a channel name like "chat".
+            """
+            return self.memory.render_search(query, limit, source,
+                                             exclude={e.event_id for e in self._consumed})
+
+        @reg.tool(group="Memory")
+        def forget(ref: str) -> str:
+            """Drop a saved fact by its id (m-…), or a core-memory line by part of its text."""
+            return self.memory.forget(ref)
+
+        @reg.tool(group="Web")
         def web_fetch(url: str, max_chars: int = 8000) -> str:
             """Fetch a URL and return its text (HTML stripped)."""
             req = urllib.request.Request(url, headers={"User-Agent": "plato/0.1"})

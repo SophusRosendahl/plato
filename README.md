@@ -19,8 +19,8 @@ guarantees, and nothing else.
 | Failed-wake recovery | A model error losing the input: unacted input goes back to the inbox, the person is told once, `serve()` backs off |
 | Spend limit | Runaway cost: `Limits(daily_tokens=..., daily_cost=..., price_per_mtok=(in, out))` is checked before every model call; over the limit, runs stop cleanly and new input waits, with one notice a day |
 
-State is a folder of plain files (`memory.md`, `todo.md`, `daily_log.md`,
-`inbox.jsonl`, `schedules.json`, `channels/`, `files/`, `traces/`), so you can watch the agent think.
+State is a folder of plain files (`memory.md`, `memory/facts.jsonl`, `todo.md`,
+`daily_log.md`, `inbox.jsonl`, `schedules.json`, `channels/`, `files/`, `traces/`), so you can watch the agent think.
 
 ## Quick start
 
@@ -121,6 +121,23 @@ restarts; one missed while nothing was running fires once on the next start,
 and a repeating one then moves on to its next time. `serve()` sleeps until the
 next one is due. Upcoming schedules are shown to the agent on every wake.
 
+### Memory
+
+Two kinds, so memory can grow without crowding the context:
+
+- **Core memory** (`memory.md`) is shown on every wake: who the user is,
+  standing preferences. The agent adds to it with `remember(fact, core=True)`.
+  It has a size limit (`Config(core_memory_chars=4000)`); when it is full the
+  agent is told so and decides what to drop with `forget()`.
+- **Everything else is searched.** `remember(fact)` saves a fact to
+  `memory/facts.jsonl`, and `recall(query)` searches those facts together with
+  core memory, the agent's files, its full log and every channel's history.
+  Each wake shows how many facts are saved, so the agent knows to look.
+
+Search is keyword ranking (BM25), with no dependencies and no index to keep in
+sync. To search another way, embeddings for instance, subclass `Recall`,
+override `rank()` and pass `Agent(recall=...)`.
+
 ### Chat is just another channel
 
 Chat is built in, since most agents need somewhere to talk, but the harness
@@ -208,6 +225,7 @@ plato/            the harness
   agent.py          the wake loop, guards, serve(), failure recovery
   inbox.py          events and the inbox      history.py a channel's own history
   schedule.py       schedules: once or on repeat, stored in the workspace
+  memory.py         core memory, saved facts, recall() search
   should_respond.py the gate: universal checks + your rules
   channels.py       Channel base class      chat.py   the built-in chat channel
   tails.py          tail parts              tools.py  @tool registry

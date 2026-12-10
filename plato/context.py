@@ -75,12 +75,13 @@ def build_wake_context(
     now: datetime | None = None,
     channels: dict | None = None,
     standing: list[str] | None = None,
+    memory_note: str = "",
 ) -> str:
     now = now or datetime.now()
     active = ws.active_todos()
     todo_header = "--- todo ---" + ("  ⚠ PENDING ITEMS" if active and not inbox else "")
     sections = {
-        "memory": f"--- memory ---\n{ws.memory() or '(empty)'}",
+        "memory": f"--- memory ---\n{ws.memory() or '(empty)'}" + (f"\n{memory_note}" if memory_note else ""),
         "todo": f"{todo_header}\n{ws.render_todos()}",
         "log": f"--- daily log (recent) ---\n{ws.log_tail() or '(empty)'}",
         "standing": "\n\n".join(standing or []),  # channels' every-wake sections

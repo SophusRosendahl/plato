@@ -12,7 +12,7 @@ for a real one. Every example is tested in CI by running it exactly like this.
 | [`add_a_channel.py`](add_a_channel.py) | `python examples/add_a_channel.py` | A new way in and out (an email inbox) as one small class: a gate rule, a tool, context |
 | [`always_on.py`](always_on.py) | `python examples/always_on.py` | The agent running in the background with a spend limit; type while it thinks and follow-ups join the same run |
 | [`documents.py`](documents.py) | see below | Documents the agent writes persist between runs |
-| [`memory.py`](memory.py) | see below | What the agent learns about you persists between runs |
+| [`memory.py`](memory.py) | see below | Core memory the agent always sees, plus saved facts it finds again with `recall()`, across runs |
 | [`schedules.py`](schedules.py) | see below | The agent sets a reminder in one run; it fires in the next |
 
 ## Documents, memory and schedules, across runs
@@ -28,7 +28,10 @@ python examples/documents.py reset
 
 python examples/memory.py tell "I'm Ada. I'm vegetarian and I prefer metric units."
 python examples/memory.py ask "Suggest a dinner for Saturday"   # already knows who you are
-python examples/memory.py show                                  # memory.md, as stored
+python examples/memory.py note "My sister Ines visits on 14 March"
+python examples/memory.py note "The car is due for its service in May"
+python examples/memory.py find "When is Ines coming?"            # searches what it saved
+python examples/memory.py show                                  # both kinds, as stored
 python examples/memory.py reset
 
 python examples/schedules.py set "Remind me to stretch in a few seconds"   # then exits
@@ -38,7 +41,8 @@ python examples/schedules.py reset
 ```
 
 Documents are ordinary files in the workspace's `files/` folder, which the agent
-reads and changes with its file tools. Memory is `memory.md`: the agent adds
-durable facts with its `remember()` tool, and the file is shown to it on every
-wake. A schedule is a line in `schedules.json`: when it comes due its note
+reads and changes with its file tools. Core memory is `memory.md`: the agent adds to
+it with `remember(fact, core=True)`, and it is shown on every wake. Other facts
+go to `memory/facts.jsonl` with `remember(fact)` and come back through
+`recall(query)`, which also searches files, the log and past conversations. A schedule is a line in `schedules.json`: when it comes due its note
 arrives in the agent's inbox, so it can be set in one process and fire in another.
