@@ -10,7 +10,7 @@ from plato.inbox import Event, Inbox
 from plato.model import ModelTurn, OpenAICompatModel, ScriptedModel
 from plato.should_respond import Policy, Rule
 from plato.tails import FileReference, InReplyTo, PayloadField, RecentEvents
-from plato.tools import ToolRegistry, tool
+from plato.tools import ToolConflict, ToolRegistry, tool
 from plato.usage import Limits
 from plato.workspace import Workspace
 
@@ -33,6 +33,7 @@ __all__ = [
     "RecentEvents",
     "Rule",
     "ScriptedModel",
+    "ToolConflict",
     "ToolRegistry",
     "WITHHELD",
     "WakeResult",

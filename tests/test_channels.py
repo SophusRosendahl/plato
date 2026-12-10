@@ -159,7 +159,7 @@ def test_agent_without_chat_works_only_through_its_channels(tmp_path):
     model = ScriptedModel(['note("7", "on it"); stop("x")'])
     agent = Agent(tmp_path / "ws", model, channels=[tickets], chat=False)
     desc = agent.tool_schema["function"]["description"]
-    assert "reply(" not in desc and "note(ticket, text)" in desc
+    assert "reply(" not in desc and "note(ticket: str, text: str) -> str" in desc
     tickets.add("7", "help")
     assert agent.wake().outcome == "stopped"
     assert agent.policy.rules == Tickets.gate_rules                  # no chat rule anywhere

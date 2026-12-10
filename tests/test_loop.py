@@ -199,7 +199,7 @@ def test_custom_tools_appear_in_catalogue_and_run(tmp_path):
     r = agent.wake()
     assert r.replies == ["Oslo: sunny for 2 day(s)"]
     desc = agent.tool_schema["function"]["description"]
-    assert "forecast(city, days=1)" in desc and "Get the forecast for a city." in desc
+    assert "forecast(city: str, days: int = 1) -> str" in desc and "Get the forecast for a city." in desc
 
 
 def test_trace_is_written(tmp_path):

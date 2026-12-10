@@ -42,7 +42,7 @@ from plato.inbox import Event, Inbox
 from plato.executor import Executor, StopRun, uncaptured
 from plato.model import Model
 from plato.should_respond import ArtifactView, Decision, Participant, Policy, should_respond
-from plato.tools import ToolRegistry, default_registry
+from plato.tools import ToolRegistry
 from plato.usage import Limits, Usage
 from plato.workspace import InboxItem, Workspace
 
@@ -100,7 +100,7 @@ class Agent:
         model: Model,
         *,
         config: Config | None = None,
-        tools: ToolRegistry | None = None,
+        tools: ToolRegistry | Callable | list | None = None,
         identity: str = "",
         channels: list[Channel] | None = None,
         chat: bool | Chat = True,
@@ -129,10 +129,10 @@ class Agent:
         self.usage = Usage(Path(usage_file) if usage_file else self.ws.root / "usage.json", limits)
         self._limit_noticed: str | None = None  # the day we last told the person
         self._gate_log: list[dict] = []  # gate decisions since the last wake, for its trace
+        # Every tool the agent can call. A name used twice is an error naming both
+        # sources (built-in, Agent(tools=...), a channel), never a silent override.
         self.registry = self._builtin_tools()
-        self.registry.extend(default_registry)
-        if tools is not None:
-            self.registry.extend(tools)
+        self.registry.extend(ToolRegistry.of(tools, source="Agent(tools=...)"))
         # Channels: every way in and out. Chat is one of them, installed by
         # default (pass chat=False for an agent that only works through others).
         self.channels: dict[str, Channel] = {}
@@ -143,7 +143,7 @@ class Agent:
             self.channels[ch.name] = ch
             ch_tools = ch.tools()
             if ch_tools is not None:
-                self.registry.extend(ch_tools)
+                self.registry.extend(ch_tools, source=f"channel {ch.name!r}")
         # The gate's rules: the base policy (empty by default), then each
         # channel's rules for its own events. First match wins.
         self.policy = (policy or Policy()).with_rules(
@@ -462,7 +462,7 @@ class Agent:
                 self.on_event(kind, data)
 
     def _builtin_tools(self) -> ToolRegistry:
-        reg, ws = ToolRegistry(), self.ws
+        reg, ws = ToolRegistry(source="built-in"), self.ws
 
         @reg.tool(group="Talk & lifecycle")
         def stop(summary: str = "") -> None:

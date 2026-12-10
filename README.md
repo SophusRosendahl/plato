@@ -124,21 +124,37 @@ Agent(ws, model, channels=[Tickets()], chat=False) # an agent that only works ti
 
 ## Add a tool
 
+A tool is a plain Python function. Give it to the agent explicitly:
+
 ```python
 from plato import Agent, connect, tool
 
 @tool(group="Weather")
 def forecast(city: str, days: int = 1) -> str:
-    """Get the forecast for a city."""
+    """Get the weather forecast for a city.
+
+    Args:
+        city: The city name, e.g. "Oslo".
+        days: How many days ahead, 1 to 7.
+    """
     ...
 
-agent = Agent("./workspace", connect("anthropic:claude-opus-5-5"))
-agent.send("Do I need an umbrella in Oslo tomorrow?")
-agent.wake()
+agent = Agent("./workspace", connect("anthropic:claude-opus-5-5"), tools=[forecast])
 ```
 
-The signature and first docstring line become the tool's entry in the catalogue
-the model sees. There is no schema to keep in sync.
+The model sees it in its catalogue exactly as written, with no schema to keep in sync:
+
+```
+  -- Weather --
+  forecast(city: str, days: int = 1) -> str  Get the weather forecast for a city.
+      city: The city name, e.g. "Oslo".
+      days: How many days ahead, 1 to 7.
+```
+
+`@tool` is optional: it only sets a name or group. A name used twice, for
+instance a tool called `write_file` next to the built-in one, is an error that
+names both sources rather than a silent override. Tools must be plain (not
+`async`) functions.
 
 ## Add an input: a channel
 
