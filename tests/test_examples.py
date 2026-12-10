@@ -1,0 +1,88 @@
+"""Every example runs from the command line, as a person would run it, with no
+model key (a scripted stand-in plays the model). The documents and memory
+examples are checked across separate processes, so persistence is real."""
+
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+EXAMPLES = ROOT / "examples"
+
+
+@pytest.fixture(autouse=True)
+def fresh_workspaces():
+    shutil.rmtree(EXAMPLES / "workspace", ignore_errors=True)
+    yield
+    shutil.rmtree(EXAMPLES / "workspace", ignore_errors=True)
+
+
+def example_env():
+    """No model key, and plato importable even where it isn't pip-installed."""
+    env = {k: v for k, v in os.environ.items() if k != "PLATO_MODEL"}
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT), env.get("PYTHONPATH")]))
+    return env
+
+
+def run(script, *args):
+    env = example_env()
+    out = subprocess.run([sys.executable, str(EXAMPLES / script), *args], cwd=ROOT, env=env,
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    return out.stdout
+
+
+def test_hello():
+    assert "agent › Hello! I am a scripted stand-in" in run("hello.py")
+
+
+def test_add_a_tool_calls_the_tool():
+    assert "agent › Oslo: rain likely tomorrow, 4–7 °C. Yes, take an umbrella." in run("add_a_tool.py")
+
+
+def test_add_a_channel_answers_by_email():
+    out = run("add_a_channel.py")
+    assert "agent sent to ada@example.com: Re: Tuesday?" in out and "Tuesday at 10 works" in out
+
+
+def test_documents_persist_between_runs():
+    first = run("documents.py", "write", "Draft a packing list for Oslo")
+    assert "agent › Wrote packing-list.md." in first and "- wool socks" in first
+    second = run("documents.py", "revise", "Add rain gear")                # a new process
+    assert "(it had 5 lines)" in second                                    # it read what run 1 wrote
+    assert "- wool socks\n- rain jacket\n- small umbrella" in run("documents.py", "show")
+
+
+def test_memory_persists_between_runs():
+    run("memory.py", "tell", "I'm Ada. I'm vegetarian and I prefer metric units.")
+    answer = run("memory.py", "ask", "Suggest a dinner for Saturday")      # a new process
+    assert "From memory: - The user is called Ada. - Ada is vegetarian and prefers metric units." in answer
+    assert "Ada is vegetarian" in run("memory.py", "show")
+    run("memory.py", "reset")
+    assert "(memory is empty)" in run("memory.py", "show")
+
+
+def test_always_on_takes_follow_ups_mid_thought():
+    env = example_env()
+    proc = subprocess.Popen([sys.executable, str(EXAMPLES / "always_on.py")], cwd=ROOT, env=env,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    seen: list[str] = []
+    threading.Thread(target=lambda: seen.extend(iter(proc.stdout.readline, "")), daemon=True).start()
+    proc.stdin.write("plan a dinner party\n")
+    proc.stdin.flush()
+    deadline = time.time() + 20
+    while not any("Thinking" in s for s in seen) and time.time() < deadline:
+        time.sleep(0.05)
+    proc.stdin.write("one guest is vegetarian\n")                          # typed while it thinks
+    proc.stdin.flush()
+    while not any("Got:" in s for s in seen) and time.time() < deadline:
+        time.sleep(0.05)
+    proc.stdin.close()
+    proc.wait(timeout=10)
+    assert "agent › Got: plan a dinner party / one guest is vegetarian\n" in seen     # one run, both answered

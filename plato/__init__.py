@@ -1,11 +1,43 @@
-"""plato — an event-driven, code-first agent harness (spike)."""
+"""plato: an event-driven, code-first agent harness."""
 
 from plato.agent import Agent, Config, WakeResult
+from plato.anthropic_model import AnthropicModel
+from plato.channels import WITHHELD, Channel
+from plato.chat import Chat
+from plato.connect import connect
+from plato.history import History
+from plato.inbox import Event, Inbox
 from plato.model import ModelTurn, OpenAICompatModel, ScriptedModel
-from plato.tools import ToolRegistry, tool
+from plato.should_respond import Policy, Rule
+from plato.tails import FileReference, InReplyTo, PayloadField, RecentEvents
+from plato.tools import ToolConflict, ToolRegistry, tool
+from plato.usage import Limits
 from plato.workspace import Workspace
 
 __all__ = [
-    "Agent", "Config", "WakeResult", "ModelTurn", "OpenAICompatModel",
-    "ScriptedModel", "ToolRegistry", "tool", "Workspace",
+    "Agent",
+    "AnthropicModel",
+    "Channel",
+    "Chat",
+    "Config",
+    "Event",
+    "FileReference",
+    "History",
+    "InReplyTo",
+    "Inbox",
+    "Limits",
+    "ModelTurn",
+    "OpenAICompatModel",
+    "PayloadField",
+    "Policy",
+    "RecentEvents",
+    "Rule",
+    "ScriptedModel",
+    "ToolConflict",
+    "ToolRegistry",
+    "WITHHELD",
+    "WakeResult",
+    "Workspace",
+    "connect",
+    "tool",
 ]
