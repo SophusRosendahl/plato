@@ -1,6 +1,7 @@
 """The agent's state, as plain files in one folder.
 
-    memory.md      durable facts the agent keeps about its user/world
+    memory.md      core memory: the few facts shown on every wake
+    memory/        saved facts, searched with recall()
     todo.md        the plan: `N. [ ] title` (active), [x] done, [~] blocked, [-] cancelled
     daily_log.md   one line per finished run (written by the harness on stop)
     inbox.jsonl    events the gate let through, waiting for a wake
