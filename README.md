@@ -347,3 +347,9 @@ Early and moving fast. In particular:
 - No LLM history compaction, only a message-count trim.
 - The test suite runs on scripted models; behaviour against live models is
   checked by hand, not yet by evals.
+
+## License
+
+Apache License 2.0: see [`LICENSE`](LICENSE). You may use, change and
+redistribute plato, including commercially, as long as you keep the license and
+[`NOTICE`](NOTICE) and mark files you changed.
