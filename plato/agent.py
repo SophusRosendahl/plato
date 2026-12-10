@@ -11,6 +11,9 @@ model's. The guarantees, each of which exists because of a real failure:
   reply and no plan is refused once — the user would otherwise get nothing.
 - **Budget notice.** The step limit is invisible to a model, so it is told
   shortly before it runs out and can land the work instead of being cut off.
+- **Schedules.** A schedule that comes due is put straight into the inbox
+  (it was decided when it was set, so it skips the gate) and wakes the agent.
+
 - **Circuit breaker.** A run that hits the step limit with no durable progress
   (no todo resolved, no file written) counts as a no-progress wake. After K in a
   row on the same todos, the items are parked as blocked, the user is told once,
@@ -25,7 +28,7 @@ import threading
 import urllib.request
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
@@ -41,6 +44,7 @@ from plato.context import (
 from plato.inbox import Event, Inbox
 from plato.executor import Executor, StopRun, uncaptured
 from plato.model import Model
+from plato.schedule import Schedule, Schedules
 from plato.should_respond import ArtifactView, Decision, Participant, Policy, should_respond
 from plato.tools import ToolRegistry
 from plato.usage import Limits, Usage
@@ -118,6 +122,8 @@ class Agent:
         self._trace_file: Path | None = None
         # Events the gate let through, waiting for a wake. A file, so it survives restarts.
         self.inbox = Inbox(self.ws.root / "inbox.jsonl")
+        # Things to do later; each comes into the inbox when due.
+        self.schedules = Schedules(self.ws.root / "schedules.json")
         self.agent_id, self.human_id = agent_id, human_id
         # per-wake state, read by channels
         self._actions: list[dict] = []
@@ -176,6 +182,10 @@ class Agent:
         Channels call this from `receive()`; you rarely need it directly."""
         decision = should_respond(Participant(self.agent_id), event.as_gate_input(),
                                   ArtifactView(event.artifact_type), self.policy)
+        return self._admit(event, decision)
+
+    def _admit(self, event: Event, decision: Decision) -> Decision:
+        """Record a gate decision and, if it's a yes, put the event in the inbox."""
         record = self._gate_record(event, decision)
         self._gate_log.append(record)
         if self.on_event:  # observers see every gate decision right away, woken or not
@@ -186,6 +196,36 @@ class Agent:
             self.inbox.add(event)
         return decision
 
+    def schedule(self, when, note: str, every: str | int | None = None,
+                 answer: str | None = None) -> Schedule:
+        """Have `note` arrive in the agent's inbox at `when` (and then every
+        `every`, if given). `when`: "in 2h", "09:00", "tomorrow 09:00",
+        "2026-12-24 18:00" or a datetime. `answer` names the channel that
+        answers it (default: chat, if the agent has one)."""
+        if answer is not None and answer not in self.channels:
+            raise ValueError(f"answer={answer!r}: this agent has no such channel "
+                             f"(it has {sorted(self.channels) or 'none'})")
+        return self.schedules.add(when, note, every, answer, by="code")
+
+    def fire_due(self, now: datetime | None = None) -> list[Event]:
+        """Move every schedule that is due into the inbox. `wake()` and
+        `serve()` call this; call it yourself only if you drive the loop."""
+        now = now or datetime.now().astimezone()
+        events = []
+        for sched, due in self.schedules.pop_due(now):
+            late = now - due > timedelta(minutes=5)
+            label = (f"Schedule {sched.id} (was due {due.astimezone():%a %H:%M}; missed while dormant)"
+                     if late else f"Schedule {sched.id} is due")
+            if sched.every:
+                label += ", repeats"
+            route = sched.answer or ("chat" if "chat" in self.channels else None)
+            ev = Event(surface="schedule", artifact_id=f"schedule:{sched.id}", artifact_type="schedule",
+                       actor_type="system", actor_id="clock", text=sched.note, op="due",
+                       payload={"label": label, "schedule_id": sched.id, "every": sched.every})
+            self._admit(ev, Decision(True, route, "scheduled"))
+            events.append(ev)
+        return events
+
     def pending_inbox(self) -> list[InboxItem]:
         """What this agent hasn't handled yet."""
         return [self._inbox_item(ev) for ev in self.inbox.pending()]
@@ -193,6 +233,7 @@ class Agent:
     def wake(self, force: bool = False) -> WakeResult | None:
         """Run one wake if there is anything in the inbox (or `force` and there
         are active todos). Returns None if the agent stays dormant."""
+        self.fire_due()
         inbox = self.pending_inbox()
         if not inbox and not (force and self.ws.active_todos()):
             return None
@@ -212,7 +253,12 @@ class Agent:
             seen = self.inbox.version  # before checking, so nothing slips between
             result = self.wake()
             if result is None:
-                self.inbox.wait(seen, timeout=poll)
+                nxt = self.schedules.next_due()
+                timeout = poll
+                if nxt is not None:  # don't oversleep a schedule
+                    left = (nxt - datetime.now().astimezone()).total_seconds()
+                    timeout = max(0.0, min(poll, left))
+                self.inbox.wait(seen, timeout=timeout)
             elif result.outcome == "error":
                 # Back off instead of hammering a provider that is down: 5s, 10s, … 5 min.
                 stop.wait(min(5 * 2 ** (self.error_streak - 1), 300))
@@ -246,6 +292,9 @@ class Agent:
 
         shown = {i.id for i in inbox}
         standing = [c for c in (ch.context(shown) for ch in self.channels.values()) if c]
+        upcoming = self.schedules.render()
+        if upcoming:
+            standing.append("--- schedules (upcoming) ---\n" + upcoming)
         context = build_wake_context(ws, inbox, channels=self.channels, standing=standing)
         # No input (continuing open todos) → nothing to answer, nothing held back.
         self._live = self._live_channels(inbox) if inbox else None
@@ -270,6 +319,7 @@ class Agent:
             step += 1
             used += 1
             if step > 1:
+                self.fire_due()
                 arrived = self.pending_inbox()
                 if arrived:
                     self._consumed += self.inbox.take({i.id for i in arrived})
@@ -412,8 +462,9 @@ class Agent:
         can differ (a file appearing, answered in chat)."""
         route = ev.reply_surface
         channel = self.channels.get(route) or self._owner(route)
-        origin = self._owner(ev.artifact_type) or channel
-        label = (origin.label(ev) if origin else None) or ev.payload.get("label") or _default_label(ev)
+        origin = self._owner(ev.artifact_type)
+        label = ((origin.label(ev) if origin else None) or ev.payload.get("label")
+                 or (channel.label(ev) if channel else None) or _default_label(ev))
         meta = channel.meta(ev) if channel else {}
         ts = datetime.fromisoformat(ev.created_at).astimezone().strftime("%H:%M")
         return InboxItem(ev.event_id, ts, label, ev.text, channel.name if channel else None, meta)
@@ -543,6 +594,30 @@ class Agent:
                 return f"(no such folder: {path})"
             entries = sorted(p.iterdir())
             return "\n".join(e.name + ("/" if e.is_dir() else "") for e in entries) or "(empty folder)"
+
+        @reg.tool(group="Schedules (later, or on repeat)")
+        def schedule(when: str, note: str, every: str | None = None) -> str:
+            """Have `note` come back to your inbox at `when`, and then every `every` if given.
+
+            Args:
+                when: "in 20m", "in 2h", "09:00" (the next one), "tomorrow 09:00" or "2026-12-24 18:00", local time.
+                note: What to do then. It arrives with nothing else, so make it stand on its own.
+                every: Repeat interval, e.g. "1h", "1d", "1w". Omit for once.
+            """
+            s = self.schedules.add(when, note, every, by="agent")
+            return f"scheduled {s.render()}"
+
+        @reg.tool(group="Schedules (later, or on repeat)")
+        def list_schedules() -> str:
+            """List your schedules, soonest first."""
+            return "\n".join(s.render() for s in self.schedules.all()) or "(no schedules)"
+
+        @reg.tool(group="Schedules (later, or on repeat)")
+        def cancel_schedule(schedule_id: str) -> str:
+            """Cancel a schedule by its id (e.g. "s-3f9a1c")."""
+            if self.schedules.cancel(schedule_id):
+                return f"cancelled {schedule_id}"
+            return f"[no schedule {schedule_id!r}] list_schedules() shows the ids"
 
         @reg.tool(group="Memory & web")
         def remember(fact: str) -> str:
