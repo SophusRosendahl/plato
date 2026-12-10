@@ -11,6 +11,7 @@ for a real one. Every example is tested in CI by running it exactly like this.
 | [`add_a_tool.py`](add_a_tool.py) | `python examples/add_a_tool.py` | A plain Python function as a tool the agent calls |
 | [`add_a_channel.py`](add_a_channel.py) | `python examples/add_a_channel.py` | A new way in and out (an email inbox) as one small class: a gate rule, a tool, context |
 | [`always_on.py`](always_on.py) | `python examples/always_on.py` | The agent running in the background with a spend limit; type while it thinks and follow-ups join the same run |
+| [`api.py`](api.py) | `python examples/api.py` | The agent as an HTTP service: send a message with the client and follow its work on the live event stream |
 | [`documents.py`](documents.py) | see below | Documents the agent writes persist between runs |
 | [`memory.py`](memory.py) | see below | Core memory the agent always sees, plus saved facts it finds again with `recall()`, across runs |
 | [`schedules.py`](schedules.py) | see below | The agent sets a reminder in one run; it fires in the next |

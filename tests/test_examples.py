@@ -142,3 +142,10 @@ def test_mcp_write_waits_for_approval_and_reads_run_at_once():
     approval_id = run("mcp_tools.py", "pending").split()[0]
     assert "agent › Done, the note is added." in run("mcp_tools.py", "approve", approval_id)
     assert "agent › Your notes: buy milk" in run("mcp_tools.py", "ask", "What's on my notes?")
+
+
+def test_api_example_drives_the_agent_over_http():
+    out = run("api.py", "What should I pack for Oslo?")
+    assert "woke the agent = True (chat-message)" in out
+    assert "agent › Layers, a waterproof jacket" in out and "[stream] dormant (stopped)" in out
+    assert "chat history now has 2 messages" in out
