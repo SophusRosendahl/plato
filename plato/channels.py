@@ -128,6 +128,13 @@ class Channel:
         delivered. Channels that can't reach a person return False."""
         return False
 
+    def request_approval(self, approval) -> bool:
+        """Ask a person to approve a held tool call (an `Approval`: its `id`,
+        `call`, `tool`, `args`, `kwargs`). Return True if asked. The answer comes
+        back through `agent.decide(approval.id, approve=..., by=..., note=...)`.
+        Channels that can't reach a person return False."""
+        return False
+
     def withheld(self) -> bool:
         return self.agent._withheld(self)
 

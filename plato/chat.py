@@ -11,6 +11,8 @@ also makes it the reference example of writing one:
                  whatever artifact it was typed on. Reactions have no rule, so
                  they never wake it; pass `wake_on=("❓",)` to let some do.
     tools        reply(message, reply_to=None), ask_user(question), react(...)
+    approvals    asks for approval in the conversation; the person answers
+                 with approve(id) / reject(id, note), e.g. from a button
     tail         a reply arrives with the message it replies to (InReplyTo)
     context      the recent conversation, both sides, with reactions, on every
                  wake: the agent's own replies are kept in the chat's history, so nothing
@@ -67,6 +69,14 @@ class Chat(Channel):
         """A person reacts to a message with an emoji."""
         return self.receive(self.thread, "thread", "reaction", emoji, actor_id=author, op=emoji,
                             parent_id=event_id)
+
+    def approve(self, approval_id: str, author: str | None = None):
+        """The person approves a held tool call; it runs, and the agent hears the result."""
+        return self.agent.decide(approval_id, True, by=author)
+
+    def reject(self, approval_id: str, note: str = "", author: str | None = None):
+        """The person rejects a held tool call, optionally saying why."""
+        return self.agent.decide(approval_id, False, by=author, note=note)
 
     # ── the agent's side ─────────────────────────────────────────────────
     def say(self, text: str, reply_to: str | None = None) -> Event | None:
@@ -125,6 +135,17 @@ class Chat(Channel):
                 line += f"  [{', '.join(reactions[ev.event_id])}]"
             lines.append(line)
         return "--- recent conversation ---\n" + "\n".join(lines)
+
+    def request_approval(self, approval) -> bool:
+        # Like notify(): the harness asking for a person's OK is never held back.
+        text = f"Approval needed ({approval.id}): {approval.call}. Approve or reject?"
+        self.history.append(Event(surface="chat", artifact_id=self.thread, artifact_type="thread",
+                                  actor_type="agent", actor_id=self.agent.agent_id, text=text,
+                                  payload={"approval": approval.id}))
+        if self.on_message:
+            with uncaptured():
+                self.on_message(text)
+        return True
 
     def notify(self, text: str) -> bool:
         # The harness speaking for itself is never held back.

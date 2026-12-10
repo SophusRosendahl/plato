@@ -114,3 +114,22 @@ def test_shipped_skill_and_a_skill_the_agent_wrote_in_an_earlier_run():
     assert "split-bill     (workspace)" in run("skills.py", "list")
     split = run("skills.py", "ask", "Split 87.50 between 3 people")        # a new process
     assert "agent › With the 10% tip, that's 32.09 each" in split
+
+
+def test_held_email_is_approved_in_a_later_run():
+    asked = run("approval.py", "ask", "Email Ada the agenda for Monday")
+    assert "agent › Approval needed (a-" in asked and "(outbox: 0 email(s) sent so far)" in asked
+    approval_id = run("approval.py", "pending").split()[0]
+    approved = run("approval.py", "approve", approval_id)                 # a new process
+    assert "agent › Done: the agenda is sent to Ada." in approved and "To: ada@example.com" in approved
+    assert "(nothing is waiting)" in run("approval.py", "pending")
+    again = subprocess.run([sys.executable, str(EXAMPLES / "approval.py"), "approve", approval_id],
+                           cwd=ROOT, env=example_env(), capture_output=True, text=True, timeout=60)
+    assert again.returncode == 1 and "was already approved" in again.stderr
+
+
+def test_rejected_email_is_not_sent_and_the_note_reaches_the_agent():
+    run("approval.py", "ask", "Email Ada")
+    approval_id = run("approval.py", "pending").split()[0]
+    rejected = run("approval.py", "reject", approval_id, "Wait until Friday")
+    assert 'You said: "Wait until Friday"' in rejected and "(outbox: empty)" in rejected
