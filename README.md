@@ -27,13 +27,17 @@ State is a folder of plain files (`memory.md`, `todo.md`, `daily_log.md`,
 pip install -e '.[live,dev]'
 pytest                                       # everything, on scripted models: no key needed
 
-python -m demos.hello_cli                    # an always-on agent in your terminal
-python -m demos.browser_chat                 # chat in the browser, with reply-to and reactions
+python examples/hello.py                     # small, copyable examples: see examples/README.md
+python examples/memory.py tell "I'm Ada"     # …and they persist between runs
+python examples/memory.py ask "What's my name?"
+
+python -m demos.browser_chat                 # demos with a UI: chat with reply-to and reactions
 python -m demos.comment_section              # a blog's comment section; tag @plato
 python -m demos.ticket_board                 # no chat: assign tickets to the agent
 ```
 
-The demos run on an offline stand-in model until you point them at a real one:
+Examples and demos run on a scripted or offline stand-in model until you point
+them at a real one:
 
 ```bash
 export PLATO_MODEL=anthropic:claude-opus-5-5   # and ANTHROPIC_API_KEY
@@ -138,37 +142,30 @@ the model sees. There is no schema to keep in sync.
 
 ## Add an input: a channel
 
-`examples/` builds real input types out of the blocks, and the demos add more.
-`examples/comments.py` is the whole comments feature in about 60 lines:
+A channel is one small class. [`examples/add_a_channel.py`](examples/add_a_channel.py)
+builds an email inbox from scratch:
 
 ```python
-class Comments(Channel):
-    name = "comments"
-    artifact_types = ("file",)                         # comments attach to files
-    gate_rules = (Rule("comment", True),)               # a person's comment wakes the agent
-    guidance = GUIDANCE                                 # how to behave in a thread
+class EmailInbox(Channel):
+    name = "email"
+    artifact_types = ("email",)                          # each correspondent is an artifact
+    gate_rules = (Rule("message", True, actor_type="human"),)   # a person's email wakes the agent
+    tail_parts = (PayloadField("subject", "Subject: {value}"),  # context the email brings along
+                  RecentEvents(surfaces=("message",), limit=4))
 
-    def __init__(self):
-        self.tail_parts = (
-            PayloadField("quote", "The comment refers to this passage:\n> {value}"),
-            RecentEvents(surfaces=("comment",), limit=6),  # the thread so far
-            FileReference("path"),                         # the file, read on demand
-        )
+    def deliver(self, sender, subject, body):            # call this from your mail webhook
+        return self.receive(f"email:{sender}", "email", "message", body,
+                            actor_id=sender, sender=sender, subject=subject)
 
-    def post(self, path, text, *, quote=None, parent_id=None):    # called by your app
-        return self.receive(f"file:{path}", "file", "comment", text,
-                            parent_id=parent_id, path=path, quote=quote)
+    def tools(self):                                     # send_email(to, subject, body)
+        ...                                              # → self.act(...) records the reply
 
-    def tools(self):                                    # comment(path, text, parent_id)
-        ...                                             # → self.act(...) records the reply
-
-    def reply_hint(self, item):
-        return f"comment(path={item.meta['path']!r}, text='...', parent_id={item.meta['thread_root']!r})"
+    def reply_hint(self, item):                          # where the agent answers
+        return f"send_email(to={item.meta['sender']!r}, subject=..., body='...')"
 ```
 
-`examples/email_inbox.py` does the same for email, and
-[`demos/README.md`](demos/README.md) walks through wiring a ticket board, an
-agent with no chat at all, step by step.
+[`demos/README.md`](demos/README.md) walks through bigger ones: a comment
+section, and a ticket board where the agent works with no chat at all.
 
 ## Repository layout
 
@@ -183,8 +180,8 @@ plato/            the harness
   model.py          ModelTurn, OpenAI-compatible adapter, ScriptedModel
   anthropic_model.py Claude adapter         connect.py "provider:model"
   prompts/          every prompt, as Markdown
-examples/         small recipes: comments, email
-demos/            four runnable demos (see demos/README.md)
+examples/         small runnable examples, one task each (see examples/README.md)
+demos/            three demos with a UI (see demos/README.md)
 tests/            all of the above, on scripted models
 ```
 

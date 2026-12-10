@@ -1,10 +1,11 @@
 # Demos
 
-Four small, runnable demos of the harness. Run them from the repo root.
+Three demos with a UI, each showing a different way work reaches the agent. Run
+them from the repo root. For small single-file examples, see
+[`examples/`](../examples/README.md).
 
 | Demo | Run | What it shows |
 |---|---|---|
-| **Hello, always-on** | `python -m demos.hello_cli` | An agent running in the background of your terminal. It sleeps until you write; keep typing while it thinks and your follow-ups join the same wake. |
 | **Agent in the browser** | `python -m demos.browser_chat` → http://127.0.0.1:8765 | Chat with reply-to and emoji reactions. ❓ and 👎 wake the agent; other reactions are only recorded. *Under the hood* shows the gate's verdict on every event. |
 | **Ticket board** (no chat) | `python -m demos.ticket_board` → http://127.0.0.1:8767 | Create a ticket, describe it, assign it to plato. It picks it up, works it (deliverables as attached files), comments, and moves it to Review. Comment on its ticket to steer it. |
 | **Comment section** | `python -m demos.comment_section` → http://127.0.0.1:8766 | A blog post with comments. Tag `@plato` and it reacts 👀 and answers in the thread; untagged comments don't wake it, but it reads them when tagged. The agent has no chat at all. |
@@ -34,7 +35,6 @@ Over a cap the agent stops cleanly, says so once, and new messages wait.
 
 Each demo is a few dozen lines of wiring on top of the core blocks:
 
-- `hello_cli`: `Agent` + `agent.serve()` in a thread + `Chat(on_message=print)`.
 - `browser_chat`: the built-in `Chat` with `wake_on=("❓", "👎")`, and a tiny
   stdlib web server that turns clicks into events and reads the chat history back.
 - `comment_section`: a `PageComments` channel defined in the demo itself, with one

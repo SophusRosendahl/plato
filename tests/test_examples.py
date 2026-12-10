@@ -1,75 +1,88 @@
-"""The recipes in examples/: comments and email, built only from public blocks."""
+"""Every example runs from the command line, as a person would run it, with no
+model key (a scripted stand-in plays the model). The documents and memory
+examples are checked across separate processes, so persistence is real."""
 
-from examples.comments import Comments
-from examples.email_inbox import EmailInbox
-from plato import Agent, ScriptedModel
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
 
+import pytest
 
-def ctx(model, call=0):
-    return model.calls[call][1]["content"]
-
-
-# ── comments ─────────────────────────────────────────────────────────────
-def test_comment_wake_carries_quote_thread_and_file_reference(tmp_path):
-    comments = Comments()
-    model = ScriptedModel(['comment("plan.md", "Moving it."); stop("x")'])
-    agent = Agent(tmp_path / "ws", model, channels=[comments])
-    (agent.ws.files / "plan.md").write_text("We ship on March 3.\n")
-    root = comments.post("plan.md", "Is March 3 realistic?", quote="We ship on March 3.")
-    comments.act("file:plan.md", "file", "comment", "Tight but doable.", parent_id=root.event_id, path="plan.md")
-    agent.inbox.take({root.event_id})                              # as if already handled
-    c = comments.post("plan.md", "Design slipped. Move the date.", parent_id=root.event_id,
-                      quote="We ship on March 3.")
-    agent.wake()
-    w = ctx(model)
-    assert f"→ Reply in: comment(path='plan.md', text='...', parent_id='{root.event_id}')" in w
-    assert "Comment on plan.md: Design slipped. Move the date." in w
-    assert "> We ship on March 3." in w
-    assert "Is March 3 realistic?" in w and "- You (" in w            # the thread
-    assert "File: plan.md (" in w and "We ship on March 3.\n" not in w.split("--- inbox ---")[0]
-    assert "--- how to answer comments ---" in w
-    assert c.event_id not in w.split("Earlier on this artifact")[1]   # trigger not in its own tail
+ROOT = Path(__file__).resolve().parent.parent
+EXAMPLES = ROOT / "examples"
 
 
-def test_comment_reply_lands_in_thread(tmp_path):
-    comments = Comments()
-    posted = {}
-    agent = Agent(tmp_path / "ws", ScriptedModel([
-        lambda _: f'comment("d.md", "Will do.", parent_id={posted["id"]!r}); stop("x")']), channels=[comments])
-    posted["id"] = comments.post("d.md", "please shorten").event_id
-    agent.wake()
-    thread = comments.thread("d.md")
-    assert [e.actor_type for e in thread] == ["human", "agent"]
-    assert thread[1].parent_id == posted["id"]
+@pytest.fixture(autouse=True)
+def fresh_workspaces():
+    shutil.rmtree(EXAMPLES / "workspace", ignore_errors=True)
+    yield
+    shutil.rmtree(EXAMPLES / "workspace", ignore_errors=True)
 
 
-# ── email ────────────────────────────────────────────────────────────────
-def test_email_is_answered_by_email_with_history(tmp_path):
-    inbox = EmailInbox()
-    model = ScriptedModel([
-        'send_email("ada@x.com", "Re: Meeting", "Tuesday works."); stop("x")',
-        'send_email("ada@x.com", "Re: Meeting", "See you at 10."); stop("x")',
-    ])
-    agent = Agent(tmp_path / "ws", model, channels=[inbox])
-    inbox.deliver("ada@x.com", "Meeting", "Can we meet Tuesday?")
-    agent.wake()
-    inbox.deliver("ada@x.com", "Meeting", "Great, what time?")
-    agent.wake()
-    second = ctx(model, call=1)
-    assert "→ Reply in: send_email(to='ada@x.com', subject='Re: Meeting', body='...')" in second
-    assert "Email from ada@x.com: Great, what time?" in second
-    assert "Can we meet Tuesday?" in second and "Tuesday works." in second   # the thread so far
-    assert inbox.sent == [("ada@x.com", "Re: Meeting", "Tuesday works."),
-                          ("ada@x.com", "Re: Meeting", "See you at 10.")]
+def example_env():
+    """No model key, and plato importable even where it isn't pip-installed."""
+    env = {k: v for k, v in os.environ.items() if k != "PLATO_MODEL"}
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT), env.get("PYTHONPATH")]))
+    return env
 
 
-def test_recipes_compose_on_one_agent(tmp_path):
-    comments, inbox = Comments(), EmailInbox()
-    model = ScriptedModel(['comment("a.md", "ok"); send_email("b@x.com", "Re: hi", "hello"); stop("x")'])
-    agent = Agent(tmp_path / "ws", model, channels=[comments, inbox])
-    comments.post("a.md", "thoughts?")
-    inbox.deliver("b@x.com", "hi", "hello there")
-    r = agent.wake()
-    w = ctx(model)
-    assert "--- how to answer comments ---" in w and "--- how to answer email ---" in w
-    assert r.replies == [] and r.outcome == "stopped"
+def run(script, *args):
+    env = example_env()
+    out = subprocess.run([sys.executable, str(EXAMPLES / script), *args], cwd=ROOT, env=env,
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    return out.stdout
+
+
+def test_hello():
+    assert "agent › Hello! I am a scripted stand-in" in run("hello.py")
+
+
+def test_add_a_tool_calls_the_tool():
+    assert "agent › Oslo: rain likely tomorrow, 4–7 °C. Yes, take an umbrella." in run("add_a_tool.py")
+
+
+def test_add_a_channel_answers_by_email():
+    out = run("add_a_channel.py")
+    assert "agent sent to ada@example.com: Re: Tuesday?" in out and "Tuesday at 10 works" in out
+
+
+def test_documents_persist_between_runs():
+    first = run("documents.py", "write", "Draft a packing list for Oslo")
+    assert "agent › Wrote packing-list.md." in first and "- wool socks" in first
+    second = run("documents.py", "revise", "Add rain gear")                # a new process
+    assert "(it had 5 lines)" in second                                    # it read what run 1 wrote
+    assert "- wool socks\n- rain jacket\n- small umbrella" in run("documents.py", "show")
+
+
+def test_memory_persists_between_runs():
+    run("memory.py", "tell", "I'm Ada. I'm vegetarian and I prefer metric units.")
+    answer = run("memory.py", "ask", "Suggest a dinner for Saturday")      # a new process
+    assert "From memory: - The user is called Ada. - Ada is vegetarian and prefers metric units." in answer
+    assert "Ada is vegetarian" in run("memory.py", "show")
+    run("memory.py", "reset")
+    assert "(memory is empty)" in run("memory.py", "show")
+
+
+def test_always_on_takes_follow_ups_mid_thought():
+    env = example_env()
+    proc = subprocess.Popen([sys.executable, str(EXAMPLES / "always_on.py")], cwd=ROOT, env=env,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    seen: list[str] = []
+    threading.Thread(target=lambda: seen.extend(iter(proc.stdout.readline, "")), daemon=True).start()
+    proc.stdin.write("plan a dinner party\n")
+    proc.stdin.flush()
+    deadline = time.time() + 20
+    while not any("Thinking" in s for s in seen) and time.time() < deadline:
+        time.sleep(0.05)
+    proc.stdin.write("one guest is vegetarian\n")                          # typed while it thinks
+    proc.stdin.flush()
+    while not any("Got:" in s for s in seen) and time.time() < deadline:
+        time.sleep(0.05)
+    proc.stdin.close()
+    proc.wait(timeout=10)
+    assert "agent › Got: plan a dinner party / one guest is vegetarian\n" in seen     # one run, both answered
