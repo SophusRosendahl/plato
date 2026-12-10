@@ -11,6 +11,7 @@ from plato.memory import Memory, Recall
 from plato.model import ModelTurn, OpenAICompatModel, ScriptedModel
 from plato.schedule import Schedule, Schedules
 from plato.should_respond import Policy, Rule
+from plato.skills import Skill, Skills
 from plato.tails import FileReference, InReplyTo, PayloadField, RecentEvents
 from plato.tools import ToolConflict, ToolRegistry, tool
 from plato.usage import Limits
@@ -39,6 +40,8 @@ __all__ = [
     "Schedule",
     "Schedules",
     "ScriptedModel",
+    "Skill",
+    "Skills",
     "ToolConflict",
     "ToolRegistry",
     "WITHHELD",

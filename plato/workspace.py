@@ -6,6 +6,7 @@
     daily_log.md   one line per finished run (written by the harness on stop)
     inbox.jsonl    events the gate let through, waiting for a wake
     schedules.json things to do later; each comes into the inbox when due
+    skills/        skills the agent wrote itself (SKILL.md folders)
     channels/      each channel's own history (the chat transcript, comment threads…)
     files/         the agent's working files — the only place file tools reach
     traces/        JSONL trace per wake

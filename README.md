@@ -20,7 +20,7 @@ guarantees, and nothing else.
 | Spend limit | Runaway cost: `Limits(daily_tokens=..., daily_cost=..., price_per_mtok=(in, out))` is checked before every model call; over the limit, runs stop cleanly and new input waits, with one notice a day |
 
 State is a folder of plain files (`memory.md`, `memory/facts.jsonl`, `todo.md`,
-`daily_log.md`, `inbox.jsonl`, `schedules.json`, `channels/`, `files/`, `traces/`), so you can watch the agent think.
+`daily_log.md`, `inbox.jsonl`, `schedules.json`, `skills/`, `channels/`, `files/`, `traces/`), so you can watch the agent think.
 
 ## Quick start
 
@@ -138,6 +138,27 @@ Search is keyword ranking (BM25), with no dependencies and no index to keep in
 sync. To search another way, embeddings for instance, subclass `Recall`,
 override `rank()` and pass `Agent(recall=...)`.
 
+### Skills
+
+A skill is a folder with a `SKILL.md`: front matter with a `name` and a one-line
+`description`, then instructions. It's the standard format other agents use
+(agentskills.io), so existing skills work as they are.
+
+```python
+agent = Agent("./workspace", model, skills=["./skills"])   # a folder of skill folders
+```
+
+The agent sees every skill's name and description on each wake and reads the
+instructions with `read_skill(name)` only when a task matches, so a big library
+costs little context. Two plato additions:
+
+- **Skills with code.** A skill may include `skill.py`; `use_skill(name)` loads
+  its functions straight into the agent's namespace, so a skill can hand over
+  working code, not only instructions about code.
+- **The agent writes its own.** After working something out, it can save it with
+  `write_skill(name, description, instructions, code=None)` under `skills/` in
+  its workspace. Skills you ship are read-only to it.
+
 ### Chat is just another channel
 
 Chat is built in, since most agents need somewhere to talk, but the harness
@@ -226,6 +247,7 @@ plato/            the harness
   inbox.py          events and the inbox      history.py a channel's own history
   schedule.py       schedules: once or on repeat, stored in the workspace
   memory.py         core memory, saved facts, recall() search
+  skills.py         SKILL.md skills: a library you ship + the agent's own
   should_respond.py the gate: universal checks + your rules
   channels.py       Channel base class      chat.py   the built-in chat channel
   tails.py          tail parts              tools.py  @tool registry

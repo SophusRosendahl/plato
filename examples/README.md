@@ -14,8 +14,9 @@ for a real one. Every example is tested in CI by running it exactly like this.
 | [`documents.py`](documents.py) | see below | Documents the agent writes persist between runs |
 | [`memory.py`](memory.py) | see below | Core memory the agent always sees, plus saved facts it finds again with `recall()`, across runs |
 | [`schedules.py`](schedules.py) | see below | The agent sets a reminder in one run; it fires in the next |
+| [`skills.py`](skills.py) | see below | A skill you ship ([`skill_library/`](skill_library)) and one the agent writes itself, used in a later run |
 
-## Documents, memory and schedules, across runs
+## Documents, memory, schedules and skills, across runs
 
 Each command below is a separate process, so what carries over is what is
 actually stored in the agent's workspace (`examples/workspace/`).
@@ -38,6 +39,12 @@ python examples/schedules.py set "Remind me to stretch in a few seconds"   # the
 python examples/schedules.py list                                          # schedules.json, as stored
 python examples/schedules.py run        # a new process: sleeps until it's due, then the agent answers
 python examples/schedules.py reset
+
+python examples/skills.py list                                   # the shipped unit-convert skill
+python examples/skills.py ask "How many km is 26.2 miles?"       # loads its code with use_skill()
+python examples/skills.py teach "Add 10% tip, then split evenly" # the agent writes a skill
+python examples/skills.py ask "Split 87.50 between 3 people"     # a new process uses it
+python examples/skills.py reset
 ```
 
 Documents are ordinary files in the workspace's `files/` folder, which the agent
