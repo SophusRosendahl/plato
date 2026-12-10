@@ -46,6 +46,7 @@ from plato.context import (
 )
 from plato.inbox import Event, Inbox
 from plato.executor import Executor, StopRun, uncaptured
+from plato.mcp_client import MCP, ServerHandle
 from plato.memory import Memory, Recall
 from plato.model import Model
 from plato.schedule import Schedule, Schedules
@@ -123,6 +124,7 @@ class Agent:
         recall: Recall | None = None,
         skills: list[str | Path] | None = None,
         approval: dict[str, str] | None = None,
+        mcp: list[MCP] | None = None,
     ) -> None:
         self.ws = workspace if isinstance(workspace, Workspace) else Workspace(workspace)
         self.model = model
@@ -173,8 +175,22 @@ class Agent:
         # channel's rules for its own events. First match wins.
         self.policy = (policy or Policy()).with_rules(
             *(r for ch in self.channels.values() for r in ch.gate_rules))
+        # MCP servers: connected now, each one an object in the agent's namespace.
+        self.mcp: dict[str, MCP] = {}
+        for server in mcp or []:
+            if server.name in self.registry or server.name in self.mcp:
+                raise ValueError(f"MCP server name {server.name!r} is already taken by a tool or another server")
+            server.start()
+            server.resolve_approval()
+            self.mcp[server.name] = server
+        if self.mcp:
+            self.registry.extend(self._mcp_tools(), source="MCP")
         self.system_prompt = build_system_prompt(identity)
-        self.tool_schema = build_tool_schema(self.registry.describe())
+        catalogue = self.registry.describe()
+        if self.mcp:
+            catalogue += ("\n\n  -- MCP servers --\n" + "\n".join(m.catalogue() for m in self.mcp.values())
+                          + "\n  (* = needs approval. Call with keyword arguments; mcp_help(server, tool) first.)")
+        self.tool_schema = build_tool_schema(catalogue)
         # circuit-breaker state (in memory; a restart is a natural reset)
         self._breaker_sig: tuple | None = None
         self._no_progress_wakes = 0
@@ -245,6 +261,30 @@ class Agent:
             events.append(ev)
         return events
 
+    def close(self) -> None:
+        """Disconnect MCP servers. (Everything else is files; nothing to close.)"""
+        for server in self.mcp.values():
+            server.close()
+
+    def _mcp_tools(self) -> ToolRegistry:
+        reg = ToolRegistry()
+
+        @reg.tool(group="MCP servers")
+        def mcp_help(server: str, tool: str | None = None) -> str:
+            """Describe an MCP server's tools (or one tool): what each does and its arguments."""
+            if server not in self.mcp:
+                return f"[no MCP server {server!r}; servers: {', '.join(self.mcp)}]"
+            tools = self.mcp[server].tools
+            if tool is not None:
+                return tools[tool].help() if tool in tools else f"[{server} has no tool {tool!r}; it has: {', '.join(tools)}]"
+            return "\n\n".join(t.help() for t in tools.values()) or "(no tools)"
+        return reg
+
+    def _mcp_call(self, server: MCP, tool: str, kwargs: dict) -> str:
+        if server.tools[tool].approval == "ask":
+            return self._hold(f"{server.name}.{tool}", [], kwargs)
+        return server.call(tool, kwargs)
+
     def decide(self, approval_id: str, approve: bool, by: str | None = None, note: str = "") -> Approval:
         """A person's decision on a held tool call. Approved: the call runs now
         and its result goes to the agent; rejected: the note does. Either way
@@ -252,7 +292,10 @@ class Agent:
         a = self.approvals.settle(approval_id, approve, by or self.human_id, note)
         if approve:
             t = self.registry.get(a.tool)
-            if t is None:
+            server, _, mcp_tool = a.tool.partition(".")
+            if mcp_tool and server in self.mcp:
+                a.result = self.mcp[server].call(mcp_tool, a.kwargs)[:6000]
+            elif t is None:
                 a.result = f"[not run: this agent no longer has a tool called {a.tool!r}]"
             else:
                 try:
@@ -279,6 +322,8 @@ class Agent:
         for t in self.registry.tools():
             if t.approval == "ask":
                 ns[t.name] = self._holder(t)
+        for server in self.mcp.values():
+            ns[server.name] = ServerHandle(server, lambda tool, kw, s=server: self._mcp_call(s, tool, kw))
         return ns
 
     def _holder(self, t) -> Callable:
@@ -287,19 +332,22 @@ class Agent:
         @functools.wraps(t.fn)
         def held(*args, **kwargs):
             sig.bind(*args, **kwargs)  # wrong arguments fail now, not after approval
-            a = self.approvals.hold(t.name, list(args), dict(kwargs))
-            a.channel = self._ask(a)
-            self.approvals.update(a)
-            self._emit("approval_requested", id=a.id, tool=a.tool, call=a.call, channel=a.channel)
-            if a.channel:  # asking someone counts as acting: the person heard from the agent
-                self._emit("channel_reply", channel=a.channel, artifact=None,
-                           text=f"Approval needed ({a.id}): {a.call}")
-            where = f"the user was asked in {a.channel}" if a.channel else \
-                "no channel could ask anyone; your app must decide it"
-            return (f"[held for approval {a.id}] {render_call(t.name, a.args, a.kwargs)} has not run: {where}. "
-                    "Don't wait for it: carry on or stop. The decision, and the result if approved, "
-                    "will arrive in your inbox.")
+            return self._hold(t.name, list(args), dict(kwargs))
         return held
+
+    def _hold(self, name: str, args: list, kwargs: dict) -> str:
+        a = self.approvals.hold(name, args, kwargs)
+        a.channel = self._ask(a)
+        self.approvals.update(a)
+        self._emit("approval_requested", id=a.id, tool=a.tool, call=a.call, channel=a.channel)
+        if a.channel:  # asking someone counts as acting: the person heard from the agent
+            self._emit("channel_reply", channel=a.channel, artifact=None,
+                       text=f"Approval needed ({a.id}): {a.call}")
+        where = f"the user was asked in {a.channel}" if a.channel else \
+            "no channel could ask anyone; your app must decide it"
+        return (f"[held for approval {a.id}] {render_call(name, a.args, a.kwargs)} has not run: {where}. "
+                "Don't wait for it: carry on or stop. The decision, and the result if approved, "
+                "will arrive in your inbox.")
 
     def _ask(self, a: Approval) -> str | None:
         """Ask through the channel this wake's input came in on, else any that can."""

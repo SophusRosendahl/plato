@@ -8,6 +8,7 @@ from plato.chat import Chat
 from plato.connect import connect
 from plato.history import History
 from plato.inbox import Event, Inbox
+from plato.mcp_client import MCP
 from plato.memory import Memory, Recall
 from plato.model import ModelTurn, OpenAICompatModel, ScriptedModel
 from plato.schedule import Schedule, Schedules
@@ -32,6 +33,7 @@ __all__ = [
     "InReplyTo",
     "Inbox",
     "Limits",
+    "MCP",
     "Memory",
     "ModelTurn",
     "OpenAICompatModel",

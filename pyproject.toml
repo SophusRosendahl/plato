@@ -12,7 +12,8 @@ dependencies = []
 
 [project.optional-dependencies]
 live = ["openai>=1.40", "anthropic>=2.14"]
-dev = ["pytest", "ruff", "openai>=1.40", "anthropic>=2.14"]
+mcp = ["mcp>=2.3"]
+dev = ["pytest", "ruff", "openai>=1.40", "anthropic>=2.14", "mcp>=2.3"]
 
 [project.scripts]
 plato = "plato.__main__:main"

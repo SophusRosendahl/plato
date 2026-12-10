@@ -133,3 +133,12 @@ def test_rejected_email_is_not_sent_and_the_note_reaches_the_agent():
     approval_id = run("approval.py", "pending").split()[0]
     rejected = run("approval.py", "reject", approval_id, "Wait until Friday")
     assert 'You said: "Wait until Friday"' in rejected and "(outbox: empty)" in rejected
+
+
+def test_mcp_write_waits_for_approval_and_reads_run_at_once():
+    pytest.importorskip("mcp")
+    asked = run("mcp_tools.py", "ask", "Add a note: buy milk")
+    assert "agent › Approval needed (a-" in asked and "notes.add_note(text='buy milk')" in asked
+    approval_id = run("mcp_tools.py", "pending").split()[0]
+    assert "agent › Done, the note is added." in run("mcp_tools.py", "approve", approval_id)
+    assert "agent › Your notes: buy milk" in run("mcp_tools.py", "ask", "What's on my notes?")
