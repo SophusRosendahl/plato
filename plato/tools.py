@@ -17,8 +17,13 @@ schema to keep in sync with the code.
 
     Agent(workspace, model, tools=[forecast])
 
-`@tool` only marks a function (name, group); nothing is registered globally.
-Two tools with the same name are an error, never a silent override.
+`@tool` only marks a function (name, group, approval); nothing is registered
+globally. Two tools with the same name are an error, never a silent override.
+
+`@tool(approval="ask")` makes a tool need a person's OK: the agent's call is
+held, the person is asked through a channel, and the call runs only once they
+approve (see `plato/approval.py`). `Agent(approval={...})` sets or overrides
+this per tool, including "deny" to switch a tool off.
 """
 
 from __future__ import annotations
@@ -29,20 +34,30 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 TOOL_MARK = "__plato_tool__"
+APPROVAL_MODES = ("allow", "ask", "deny")
 
 
 class ToolConflict(ValueError):
     """Two tools with the same name were given to one agent."""
 
 
-def tool(fn: Callable | None = None, *, name: str | None = None, group: str | None = None):
-    """Mark a function as a tool, optionally naming it and putting it in a group
-    of the catalogue. Pass marked functions to `Agent(tools=[...])`."""
+def tool(fn: Callable | None = None, *, name: str | None = None, group: str | None = None,
+         approval: str = "allow"):
+    """Mark a function as a tool, optionally naming it, putting it in a group of
+    the catalogue, and requiring approval ("ask"). Pass marked functions to
+    `Agent(tools=[...])`."""
+    _check_mode(approval)
+
     def mark(f: Callable) -> Callable:
         _check_callable(f)
-        setattr(f, TOOL_MARK, {"name": name, "group": group})
+        setattr(f, TOOL_MARK, {"name": name, "group": group, "approval": approval})
         return f
     return mark(fn) if fn is not None else mark
+
+
+def _check_mode(mode: str) -> None:
+    if mode not in APPROVAL_MODES:
+        raise ValueError(f"approval must be one of {APPROVAL_MODES}, not {mode!r}")
 
 
 def _check_callable(fn: Callable) -> None:
@@ -94,6 +109,7 @@ class Tool:
     fn: Callable
     group: str
     source: str  # where it came from, for clash errors: "built-in", "channel 'chat'", …
+    approval: str = "allow"  # "allow" | "ask"
 
     @property
     def doc(self) -> str:
@@ -133,18 +149,21 @@ class ToolRegistry:
         self._tools: dict[str, Tool] = {}
 
     def add(self, fn: Callable, *, name: str | None = None, group: str | None = None,
-            source: str | None = None) -> Callable:
+            source: str | None = None, approval: str | None = None) -> Callable:
         _check_callable(fn)
         mark = getattr(fn, TOOL_MARK, {})
+        mode = approval or mark.get("approval") or "allow"
+        _check_mode(mode)
         self._insert(Tool(name or mark.get("name") or fn.__name__, fn,
-                          group or mark.get("group") or "Tools", source or self.source))
+                          group or mark.get("group") or "Tools", source or self.source, mode))
         return fn
 
-    def tool(self, fn: Callable | None = None, *, name: str | None = None, group: str | None = None):
-        """Decorator form: `@registry.tool` or `@registry.tool(group="Web")`."""
+    def tool(self, fn: Callable | None = None, *, name: str | None = None, group: str | None = None,
+             approval: str | None = None):
+        """Decorator form: `@registry.tool` or `@registry.tool(group="Web", approval="ask")`."""
         if fn is not None:
-            return self.add(fn, name=name, group=group)
-        return lambda f: self.add(f, name=name, group=group)
+            return self.add(fn, name=name, group=group, approval=approval)
+        return lambda f: self.add(f, name=name, group=group, approval=approval)
 
     def _insert(self, t: Tool) -> None:
         existing = self._tools.get(t.name)
@@ -157,7 +176,7 @@ class ToolRegistry:
     def extend(self, other: ToolRegistry, source: str | None = None) -> None:
         """Add another registry's tools; a name already taken is a ToolConflict."""
         for t in other._tools.values():
-            self._insert(Tool(t.name, t.fn, t.group, source or t.source))
+            self._insert(Tool(t.name, t.fn, t.group, source or t.source, t.approval))
 
     @classmethod
     def of(cls, tools: ToolRegistry | Callable | Iterable | None, source: str = "tools") -> ToolRegistry:
@@ -181,6 +200,22 @@ class ToolRegistry:
     def names(self) -> list[str]:
         return list(self._tools)
 
+    def get(self, name: str) -> Tool | None:
+        return self._tools.get(name)
+
+    def set_approval(self, name: str, mode: str) -> None:
+        """"allow", "ask", or "deny" (removes the tool)."""
+        _check_mode(mode)
+        if name not in self._tools:
+            raise KeyError(f"no tool called {name!r} to set approval on (tools: {', '.join(self._tools)})")
+        if mode == "deny":
+            del self._tools[name]
+        else:
+            self._tools[name].approval = mode
+
+    def tools(self) -> list[Tool]:
+        return list(self._tools.values())
+
     def namespace(self) -> dict[str, Callable]:
         return {name: t.fn for name, t in self._tools.items()}
 
@@ -192,7 +227,8 @@ class ToolRegistry:
         for group, tools in groups.items():
             lines.append(f"  -- {group} --")
             for t in tools:
-                lines.append(f"  {t.signature}  {t.summary}".rstrip())
+                held = "  [needs approval]" if t.approval == "ask" else ""
+                lines.append(f"  {t.signature}  {t.summary}".rstrip() + held)
                 for arg, text in t.args.items():
                     lines.append(f"      {arg}: {text}")
             lines.append("")

@@ -7,6 +7,7 @@
     inbox.jsonl    events the gate let through, waiting for a wake
     schedules.json things to do later; each comes into the inbox when due
     skills/        skills the agent wrote itself (SKILL.md folders)
+    approvals.json tool calls held for a person's OK, and the decisions
     channels/      each channel's own history (the chat transcript, comment threads…)
     files/         the agent's working files — the only place file tools reach
     traces/        JSONL trace per wake

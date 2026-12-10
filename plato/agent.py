@@ -22,6 +22,7 @@ model's. The guarantees, each of which exists because of a real failure:
 
 from __future__ import annotations
 
+import functools
 import inspect
 import json
 import re
@@ -33,6 +34,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
+from plato.approval import Approval, Approvals, render_call
 from plato.channels import Channel
 from plato.chat import Chat
 from plato.context import (
@@ -120,6 +122,7 @@ class Agent:
         on_event: Callable[[str, dict], None] | None = None,
         recall: Recall | None = None,
         skills: list[str | Path] | None = None,
+        approval: dict[str, str] | None = None,
     ) -> None:
         self.ws = workspace if isinstance(workspace, Workspace) else Workspace(workspace)
         self.model = model
@@ -150,6 +153,8 @@ class Agent:
         # sources (built-in, Agent(tools=...), a channel), never a silent override.
         self.registry = self._builtin_tools()
         self.registry.extend(ToolRegistry.of(tools, source="Agent(tools=...)"))
+        # Held tool calls waiting for a person's OK (see plato/approval.py).
+        self.approvals = Approvals(self.ws.root / "approvals.json")
         # Channels: every way in and out. Chat is one of them, installed by
         # default (pass chat=False for an agent that only works through others).
         self.channels: dict[str, Channel] = {}
@@ -161,6 +166,9 @@ class Agent:
             ch_tools = ch.tools()
             if ch_tools is not None:
                 self.registry.extend(ch_tools, source=f"channel {ch.name!r}")
+        # approval={"send_email": "ask", "web_fetch": "deny"} sets or overrides @tool(approval=...).
+        for name, mode in (approval or {}).items():
+            self.registry.set_approval(name, mode)
         # The gate's rules: the base policy (empty by default), then each
         # channel's rules for its own events. First match wins.
         self.policy = (policy or Policy()).with_rules(
@@ -237,6 +245,70 @@ class Agent:
             events.append(ev)
         return events
 
+    def decide(self, approval_id: str, approve: bool, by: str | None = None, note: str = "") -> Approval:
+        """A person's decision on a held tool call. Approved: the call runs now
+        and its result goes to the agent; rejected: the note does. Either way
+        the agent wakes on it. Call from a UI button, a CLI command, a webhook."""
+        a = self.approvals.settle(approval_id, approve, by or self.human_id, note)
+        if approve:
+            t = self.registry.get(a.tool)
+            if t is None:
+                a.result = f"[not run: this agent no longer has a tool called {a.tool!r}]"
+            else:
+                try:
+                    with uncaptured():
+                        a.result = repr(t.fn(*a.args, **a.kwargs))[:4000]
+                except Exception as e:  # the agent should hear about it, not the person's UI
+                    a.result = f"[error] {type(e).__name__}: {e}"[:1000]
+            self.approvals.update(a)
+        verdict = "approved" if approve else "rejected"
+        text = f"{a.call} was {verdict}"
+        text += f": {a.result}" if approve else (f". Their note: {a.note}" if a.note else " (no note).")
+        ev = Event(surface="approval", artifact_id=f"approval:{a.id}", artifact_type="approval",
+                   actor_type="human", actor_id=a.decided_by, text=text, op=verdict,
+                   payload={"label": f"Approval {a.id} {verdict} by {a.decided_by}", "approval": a.id})
+        route = a.channel if a.channel in self.channels else ("chat" if "chat" in self.channels else None)
+        self._admit(ev, Decision(True, route, "approval-decided"))
+        self._emit("approval_decided", id=a.id, tool=a.tool, status=a.status)
+        return a
+
+    def _namespace(self) -> dict:
+        """The tools as the agent's code sees them: tools that need approval
+        are replaced by a stand-in that holds the call instead of running it."""
+        ns = self.registry.namespace()
+        for t in self.registry.tools():
+            if t.approval == "ask":
+                ns[t.name] = self._holder(t)
+        return ns
+
+    def _holder(self, t) -> Callable:
+        sig = inspect.signature(t.fn)
+
+        @functools.wraps(t.fn)
+        def held(*args, **kwargs):
+            sig.bind(*args, **kwargs)  # wrong arguments fail now, not after approval
+            a = self.approvals.hold(t.name, list(args), dict(kwargs))
+            a.channel = self._ask(a)
+            self.approvals.update(a)
+            self._emit("approval_requested", id=a.id, tool=a.tool, call=a.call, channel=a.channel)
+            if a.channel:  # asking someone counts as acting: the person heard from the agent
+                self._emit("channel_reply", channel=a.channel, artifact=None,
+                           text=f"Approval needed ({a.id}): {a.call}")
+            where = f"the user was asked in {a.channel}" if a.channel else \
+                "no channel could ask anyone; your app must decide it"
+            return (f"[held for approval {a.id}] {render_call(t.name, a.args, a.kwargs)} has not run: {where}. "
+                    "Don't wait for it: carry on or stop. The decision, and the result if approved, "
+                    "will arrive in your inbox.")
+        return held
+
+    def _ask(self, a: Approval) -> str | None:
+        """Ask through the channel this wake's input came in on, else any that can."""
+        live = [c for c in self.channels.values() if self._live and c.name in self._live]
+        for ch in live + [c for c in self.channels.values() if c not in live]:
+            if ch.request_approval(a):
+                return ch.name
+        return None
+
     def pending_inbox(self) -> list[InboxItem]:
         """What this agent hasn't handled yet."""
         return [self._inbox_item(ev) for ev in self.inbox.pending()]
@@ -304,6 +376,9 @@ class Agent:
 
         shown = {i.id for i in inbox}
         standing = [c for c in (ch.context(shown) for ch in self.channels.values()) if c]
+        waiting = self.approvals.render_pending()
+        if waiting:
+            standing.append("--- waiting for approval ---\n" + waiting)
         skills = self.skills.render()
         if skills:
             standing.append("--- skills ---\n" + skills)
@@ -324,7 +399,7 @@ class Agent:
         self._gate_log = []
         self._emit("wake", context=context, budget=budget, inbox=len(inbox))
 
-        executor = Executor(self.registry.namespace(), cfg.output_cap)
+        executor = Executor(self._namespace(), cfg.output_cap)
         self._env = executor.env
         progress_start = ws.progress
         had_inbox = bool(inbox)

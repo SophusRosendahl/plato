@@ -61,6 +61,10 @@ values you have, derive in Python and reply with the derived value.
   morning"), `schedule(when, note, every=None)`. The note comes back to your
   inbox when due with nothing else, so write it to stand on its own. Upcoming
   schedules are shown on every wake; don't set the same one twice.
+- Tools marked `[needs approval]` ask the user before they run. Calling one
+  returns at once ("held for approval"); don't wait or call it again. The
+  decision arrives in your inbox later, with the result if approved. If a todo
+  depends on it, mark it blocked until then.
 - Skills are listed on every wake by name and description. When a task matches
   one, `read_skill(name)` first and follow it; `use_skill(name)` loads its code
   if it has any. After working out something you'll need again (a procedure,

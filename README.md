@@ -17,10 +17,11 @@ guarantees, and nothing else.
 | Budget notice | Being cut off mid-thought by a step limit the model can't see |
 | Circuit breaker | Repeated no-progress wakes burning budget forever: parks the items, tells the user once, caps later wakes |
 | Failed-wake recovery | A model error losing the input: unacted input goes back to the inbox, the person is told once, `serve()` backs off |
+| Approval | A tool marked `approval="ask"` running without a person's OK: the call is held, the person is asked through a channel, and it runs only when they approve |
 | Spend limit | Runaway cost: `Limits(daily_tokens=..., daily_cost=..., price_per_mtok=(in, out))` is checked before every model call; over the limit, runs stop cleanly and new input waits, with one notice a day |
 
 State is a folder of plain files (`memory.md`, `memory/facts.jsonl`, `todo.md`,
-`daily_log.md`, `inbox.jsonl`, `schedules.json`, `skills/`, `channels/`, `files/`, `traces/`), so you can watch the agent think.
+`daily_log.md`, `inbox.jsonl`, `schedules.json`, `skills/`, `approvals.json`, `channels/`, `files/`, `traces/`), so you can watch the agent think.
 
 ## Quick start
 
@@ -159,6 +160,31 @@ costs little context. Two plato additions:
   `write_skill(name, description, instructions, code=None)` under `skills/` in
   its workspace. Skills you ship are read-only to it.
 
+### Approval
+
+Some tools shouldn't run on the agent's say-so alone:
+
+```python
+@tool(approval="ask")
+def send_email(to: str, subject: str, body: str) -> str:
+    """Send an email."""
+
+agent = Agent("./workspace", model, tools=[send_email],
+              approval={"web_fetch": "deny"})   # set or override per tool: allow · ask · deny
+```
+
+The agent is dormant between wakes, so approval can't block. When it calls
+`send_email`, the call is held in `approvals.json` and returns at once; the
+person is asked through the channel the work came in on (chat posts "Approval
+needed (a-1f2e3d): send_email(...)"); then `agent.decide(id, approve=...)`,
+from a button, `/approve a-1f2e3d` in `plato chat`, or your own code, runs the
+call or not. Either way the decision, with the result, comes back to the
+agent's inbox and wakes it. Held calls survive restarts.
+
+Approval holds calls made through tools. The executor is not a sandbox, so it
+is a real control for actions whose credentials live in your tool (sending
+email, posting to an API), not for what the agent's Python can do directly.
+
 ### Chat is just another channel
 
 Chat is built in, since most agents need somewhere to talk, but the harness
@@ -248,6 +274,7 @@ plato/            the harness
   schedule.py       schedules: once or on repeat, stored in the workspace
   memory.py         core memory, saved facts, recall() search
   skills.py         SKILL.md skills: a library you ship + the agent's own
+  approval.py       held tool calls and the decisions on them
   should_respond.py the gate: universal checks + your rules
   channels.py       Channel base class      chat.py   the built-in chat channel
   tails.py          tail parts              tools.py  @tool registry
@@ -266,7 +293,7 @@ Early and moving fast. In particular:
 
 - The executor runs `exec()` in-process. It is **not a sandbox**. A
   subprocess/Docker/E2B executor with the same `run(code)` shape is next.
-- No approval gate for side effects yet.
+- Approval holds tool calls, not arbitrary code (see Approval above).
 - No LLM history compaction, only a message-count trim.
 - The test suite runs on scripted models; behaviour against live models is
   checked by hand, not yet by evals.

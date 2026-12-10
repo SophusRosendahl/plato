@@ -1,6 +1,7 @@
 """CLI.
 
-    plato chat  --workspace ./ws          talk to an always-on agent (type while it works)
+    plato chat  --workspace ./ws          talk to an always-on agent (type while it works;
+                                          /approve ID or /reject ID [why] for held tool calls)
     plato watch --workspace ./ws DIR      wake the agent when files land in DIR
 
 Model: PLATO_MODEL="provider:model", e.g. anthropic:claude-opus-5-5,
@@ -85,12 +86,28 @@ def chat(args) -> None:
     try:
         while True:
             text = input(PROMPT).strip()
-            if text:
+            if text.startswith(("/approve", "/reject")):
+                _decide(agent, text)
+            elif text:
                 agent.send(text)  # into the inbox; serve() picks it up
     except (EOFError, KeyboardInterrupt):
         print()
     finally:
         stop.set()
+
+
+def _decide(agent: Agent, command: str) -> None:
+    """/approve a-1f2e3d  ·  /reject a-1f2e3d not that address"""
+    verb, _, rest = command.partition(" ")
+    approval_id, _, note = rest.strip().partition(" ")
+    if not approval_id:
+        pending = agent.approvals.render_pending()
+        print(pending or "(nothing is waiting for approval)")
+        return
+    try:
+        agent.decide(approval_id, verb == "/approve", note=note)
+    except (KeyError, ValueError) as e:
+        print(f"{YELLOW}{e}{RESET}")
 
 
 class FolderWatch(Channel):

@@ -2,6 +2,7 @@
 
 from plato.agent import Agent, Config, WakeResult
 from plato.anthropic_model import AnthropicModel
+from plato.approval import Approval, Approvals
 from plato.channels import WITHHELD, Channel
 from plato.chat import Chat
 from plato.connect import connect
@@ -20,6 +21,8 @@ from plato.workspace import Workspace
 __all__ = [
     "Agent",
     "AnthropicModel",
+    "Approval",
+    "Approvals",
     "Channel",
     "Chat",
     "Config",
