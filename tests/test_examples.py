@@ -86,3 +86,12 @@ def test_always_on_takes_follow_ups_mid_thought():
     proc.stdin.close()
     proc.wait(timeout=10)
     assert "agent › Got: plan a dinner party / one guest is vegetarian\n" in seen     # one run, both answered
+
+
+def test_schedule_set_in_one_run_fires_in_the_next():
+    first = run("schedules.py", "set", "Remind me to stretch in a few seconds")
+    assert "agent › Sure, I will remind you" in first and "stretch" in first.splitlines()[-1]
+    assert "stretch" in run("schedules.py", "list")                       # stored, nothing running
+    fired = run("schedules.py", "run")                                     # a new process
+    assert "agent › Reminder: Tell the user it is time to stand up and stretch." in fired
+    assert "(no schedules)" in run("schedules.py", "list")                 # a one-off is gone

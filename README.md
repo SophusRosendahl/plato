@@ -2,7 +2,8 @@
 
 An event-driven, code-first agent harness. The agent is dormant until something
 it cares about happens, a chat message, a comment that tags it or a ticket
-assigned to it. It then wakes, acts by writing Python (one `run` tool; tools are
+assigned to it. It also wakes when something it scheduled comes due.
+It then wakes, acts by writing Python (one `run` tool; tools are
 plain functions), plans into a todo list, and may only go dormant once every todo
 is done, blocked on the user, or cancelled.
 
@@ -19,7 +20,7 @@ guarantees, and nothing else.
 | Spend limit | Runaway cost: `Limits(daily_tokens=..., daily_cost=..., price_per_mtok=(in, out))` is checked before every model call; over the limit, runs stop cleanly and new input waits, with one notice a day |
 
 State is a folder of plain files (`memory.md`, `todo.md`, `daily_log.md`,
-`inbox.jsonl`, `channels/`, `files/`, `traces/`), so you can watch the agent think.
+`inbox.jsonl`, `schedules.json`, `channels/`, `files/`, `traces/`), so you can watch the agent think.
 
 ## Quick start
 
@@ -102,6 +103,23 @@ person / app / webhook ──▶ channel.receive() ──▶ gate (your rules)
 
 The agent's own replies are kept in the channel's history too, so each wake
 shows the recent conversation from both sides.
+
+### Schedules
+
+The agent can set its own reminders and recurring jobs with its `schedule()`
+tool ("remind me Friday", "check the build every hour"); your code can too:
+
+```python
+agent.schedule("09:00", "Summarise yesterday's tickets for the team.", every="1d")
+agent.schedule("in 2h", "Check whether the deploy finished.")
+```
+
+When one comes due, its note goes straight into the inbox (it was decided when
+it was set, so it skips the gate) and is answered in chat unless `answer=` names
+another channel. Schedules are stored in the workspace, so they survive
+restarts; one missed while nothing was running fires once on the next start,
+and a repeating one then moves on to its next time. `serve()` sleeps until the
+next one is due. Upcoming schedules are shown to the agent on every wake.
 
 ### Chat is just another channel
 
@@ -189,6 +207,7 @@ section, and a ticket board where the agent works with no chat at all.
 plato/            the harness
   agent.py          the wake loop, guards, serve(), failure recovery
   inbox.py          events and the inbox      history.py a channel's own history
+  schedule.py       schedules: once or on repeat, stored in the workspace
   should_respond.py the gate: universal checks + your rules
   channels.py       Channel base class      chat.py   the built-in chat channel
   tails.py          tail parts              tools.py  @tool registry

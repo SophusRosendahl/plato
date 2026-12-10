@@ -8,6 +8,7 @@ from plato.connect import connect
 from plato.history import History
 from plato.inbox import Event, Inbox
 from plato.model import ModelTurn, OpenAICompatModel, ScriptedModel
+from plato.schedule import Schedule, Schedules
 from plato.should_respond import Policy, Rule
 from plato.tails import FileReference, InReplyTo, PayloadField, RecentEvents
 from plato.tools import ToolConflict, ToolRegistry, tool
@@ -32,6 +33,8 @@ __all__ = [
     "Policy",
     "RecentEvents",
     "Rule",
+    "Schedule",
+    "Schedules",
     "ScriptedModel",
     "ToolConflict",
     "ToolRegistry",

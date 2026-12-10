@@ -13,8 +13,9 @@ for a real one. Every example is tested in CI by running it exactly like this.
 | [`always_on.py`](always_on.py) | `python examples/always_on.py` | The agent running in the background with a spend limit; type while it thinks and follow-ups join the same run |
 | [`documents.py`](documents.py) | see below | Documents the agent writes persist between runs |
 | [`memory.py`](memory.py) | see below | What the agent learns about you persists between runs |
+| [`schedules.py`](schedules.py) | see below | The agent sets a reminder in one run; it fires in the next |
 
-## Documents and memory, across runs
+## Documents, memory and schedules, across runs
 
 Each command below is a separate process, so what carries over is what is
 actually stored in the agent's workspace (`examples/workspace/`).
@@ -29,9 +30,15 @@ python examples/memory.py tell "I'm Ada. I'm vegetarian and I prefer metric unit
 python examples/memory.py ask "Suggest a dinner for Saturday"   # already knows who you are
 python examples/memory.py show                                  # memory.md, as stored
 python examples/memory.py reset
+
+python examples/schedules.py set "Remind me to stretch in a few seconds"   # then exits
+python examples/schedules.py list                                          # schedules.json, as stored
+python examples/schedules.py run        # a new process: sleeps until it's due, then the agent answers
+python examples/schedules.py reset
 ```
 
 Documents are ordinary files in the workspace's `files/` folder, which the agent
 reads and changes with its file tools. Memory is `memory.md`: the agent adds
 durable facts with its `remember()` tool, and the file is shown to it on every
-wake.
+wake. A schedule is a line in `schedules.json`: when it comes due its note
+arrives in the agent's inbox, so it can be set in one process and fire in another.
