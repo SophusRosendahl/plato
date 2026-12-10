@@ -208,6 +208,31 @@ once, every other tool needs a person's OK. Override per server or per tool:
 `MCP(..., approval="allow")` or `approval={"create_issue": "ask", "delete_repo":
 "deny"}`. Needs `pip install 'plato[mcp]'`.
 
+### HTTP API
+
+Run an agent as a service other programs talk to:
+
+```bash
+PLATO_TOKEN=… plato serve myapp:agent --port 8765   # myapp.py defines `agent`
+```
+
+Plain JSON over HTTP (standard library only, bearer token, localhost-only
+without one): send chat messages or any channel's events (the reply says
+whether the gate woke the agent, and why), read channel history, the inbox,
+todos, usage, schedules and pending approvals, decide approvals, and follow
+everything the agent does live on `GET /stream` (server-sent events). Every
+route is listed in `plato/server.py`; `plato.client.PlatoClient` wraps them:
+
+```python
+from plato.client import PlatoClient
+
+c = PlatoClient("http://127.0.0.1:8765", token="…")
+c.chat("Plan the offsite")
+for ev in c.stream():
+    if ev["kind"] == "channel_reply":
+        print(ev["text"])
+```
+
 ### Chat is just another channel
 
 Chat is built in, since most agents need somewhere to talk, but the harness
@@ -299,6 +324,7 @@ plato/            the harness
   skills.py         SKILL.md skills: a library you ship + the agent's own
   approval.py       held tool calls and the decisions on them
   mcp_client.py     MCP servers as objects in the agent's namespace
+  server.py         the HTTP API (plato serve)  client.py its Python client
   should_respond.py the gate: universal checks + your rules
   channels.py       Channel base class      chat.py   the built-in chat channel
   tails.py          tail parts              tools.py  @tool registry

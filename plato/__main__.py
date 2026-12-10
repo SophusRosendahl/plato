@@ -3,6 +3,9 @@
     plato chat  --workspace ./ws          talk to an always-on agent (type while it works;
                                           /approve ID or /reject ID [why] for held tool calls)
     plato watch --workspace ./ws DIR      wake the agent when files land in DIR
+    plato serve myapp:agent [--port 8765] run your agent as an HTTP API (see plato/server.py);
+                                          myapp.py defines `agent` (an Agent, or a function
+                                          returning one). PLATO_TOKEN sets the bearer token.
 
 Model: PLATO_MODEL="provider:model", e.g. anthropic:claude-opus-5-5,
 openai:gpt-5, ollama:llama3.3 (see plato.connect for every provider).
@@ -12,6 +15,7 @@ Spend limit: PLATO_DAILY_TOKENS caps input + output tokens per day.
 from __future__ import annotations
 
 import argparse
+import importlib
 import os
 import sys
 import threading
@@ -22,6 +26,7 @@ from plato.agent import Agent, Config
 from plato.channels import Channel
 from plato.chat import Chat
 from plato.connect import connect, providers
+from plato.server import serve_http
 from plato.should_respond import Rule
 from plato.usage import Limits
 
@@ -143,6 +148,40 @@ def watch(args) -> None:
         stop.set()
 
 
+def load_agent(spec: str) -> Agent:
+    """'myapp:agent' -> the Agent in myapp.py (run from its folder); a function is called."""
+    module_name, _, attr = spec.partition(":")
+    if not module_name or not attr:
+        sys.exit(f"expected module:attribute, e.g. myapp:agent (got {spec!r})")
+    sys.path.insert(0, os.getcwd())
+    try:
+        obj = getattr(importlib.import_module(module_name), attr)
+    except (ImportError, AttributeError) as e:
+        sys.exit(f"can't load {spec}: {e}")
+    agent = obj() if callable(obj) and not isinstance(obj, Agent) else obj
+    if not isinstance(agent, Agent):
+        sys.exit(f"{spec} is a {type(agent).__name__}, not a plato Agent")
+    return agent
+
+
+def serve(args) -> None:
+    agent = load_agent(args.app)
+    token = os.environ.get("PLATO_TOKEN")
+    try:
+        server = serve_http(agent, args.host, args.port, token)
+    except (ValueError, OSError) as e:
+        sys.exit(str(e))
+    print(f"serving agent {agent.agent_id!r} at {server.url}  "
+          f"({'token required' if token else 'no token: localhost only'}; ctrl-c to stop)", flush=True)
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        print()
+    finally:
+        server.stop()
+        agent.close()
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="plato")
     p.add_argument("--workspace", default="./workspace")
@@ -153,8 +192,12 @@ def main() -> None:
     w = sub.add_parser("watch")
     w.add_argument("folder")
     w.add_argument("--interval", type=float, default=2.0)
+    s = sub.add_parser("serve")
+    s.add_argument("app", help="module:attribute, e.g. myapp:agent")
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--port", type=int, default=8765)
     args = p.parse_args()
-    {"chat": chat, "watch": watch}[args.cmd](args)
+    {"chat": chat, "watch": watch, "serve": serve}[args.cmd](args)
 
 
 if __name__ == "__main__":
