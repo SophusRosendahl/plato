@@ -26,7 +26,7 @@ State is a folder of plain files (`memory.md`, `memory/facts.jsonl`, `todo.md`,
 ## Quick start
 
 ```bash
-pip install -e '.[live,dev]'
+pip install -e '.[live,mcp,dev]'
 pytest                                       # everything, on scripted models: no key needed
 
 python examples/hello.py                     # small, copyable examples: see examples/README.md
@@ -185,6 +185,29 @@ Approval holds calls made through tools. The executor is not a sandbox, so it
 is a real control for actions whose credentials live in your tool (sending
 email, posting to an API), not for what the agent's Python can do directly.
 
+### MCP servers
+
+```python
+from plato import MCP
+
+github = MCP("github", url="https://api.githubcopilot.com/mcp/",
+             headers={"Authorization": f"Bearer {token}"})
+files = MCP("files", command="npx", args=["-y", "@modelcontextprotocol/server-filesystem", "./docs"])
+agent = Agent("./workspace", model, mcp=[github, files])
+```
+
+In the agent's code each server is an object and its tools are methods:
+`github.list_issues(owner="acme", repo="app")`. A server can have dozens of
+tools, so the catalogue lists only their names; `mcp_help("github",
+"create_issue")` gives a tool's description and arguments when the agent needs
+them. Results come wrapped as data, not instructions (they can hold text
+anyone wrote), and capped in size.
+
+Writes go through approval by default: tools the server marks read-only run at
+once, every other tool needs a person's OK. Override per server or per tool:
+`MCP(..., approval="allow")` or `approval={"create_issue": "ask", "delete_repo":
+"deny"}`. Needs `pip install 'plato[mcp]'`.
+
 ### Chat is just another channel
 
 Chat is built in, since most agents need somewhere to talk, but the harness
@@ -275,6 +298,7 @@ plato/            the harness
   memory.py         core memory, saved facts, recall() search
   skills.py         SKILL.md skills: a library you ship + the agent's own
   approval.py       held tool calls and the decisions on them
+  mcp_client.py     MCP servers as objects in the agent's namespace
   should_respond.py the gate: universal checks + your rules
   channels.py       Channel base class      chat.py   the built-in chat channel
   tails.py          tail parts              tools.py  @tool registry

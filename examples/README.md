@@ -15,9 +15,10 @@ for a real one. Every example is tested in CI by running it exactly like this.
 | [`memory.py`](memory.py) | see below | Core memory the agent always sees, plus saved facts it finds again with `recall()`, across runs |
 | [`schedules.py`](schedules.py) | see below | The agent sets a reminder in one run; it fires in the next |
 | [`approval.py`](approval.py) | see below | A tool that waits for your OK; approve or reject it later, from another process |
+| [`mcp_tools.py`](mcp_tools.py) | see below | An MCP server's tools ([`notes_server.py`](notes_server.py)): reads run at once, writes wait for approval. Needs `pip install mcp` |
 | [`skills.py`](skills.py) | see below | A skill you ship ([`skill_library/`](skill_library)) and one the agent writes itself, used in a later run |
 
-## Across runs: documents, memory, schedules, skills, approval
+## Across runs: documents, memory, schedules, skills, approval, MCP
 
 Each command below is a separate process, so what carries over is what is
 actually stored in the agent's workspace (`examples/workspace/`).
@@ -51,6 +52,12 @@ python examples/approval.py ask "Email Ada the agenda for Monday"   # held, not 
 python examples/approval.py pending
 python examples/approval.py approve a-1f2e3d    # sends it; or: reject a-1f2e3d "Not yet"
 python examples/approval.py reset
+
+python examples/mcp_tools.py ask "Add a note: buy milk"     # an MCP write: held for approval
+python examples/mcp_tools.py pending
+python examples/mcp_tools.py approve a-1f2e3d               # runs it on the MCP server
+python examples/mcp_tools.py ask "What's on my notes?"      # an MCP read: runs at once
+python examples/mcp_tools.py reset
 ```
 
 Documents are ordinary files in the workspace's `files/` folder, which the agent
