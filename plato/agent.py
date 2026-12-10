@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import urllib.request
 import uuid
 from dataclasses import dataclass, field
@@ -28,11 +29,22 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from plato.context import build_system_prompt, build_tool_schema, build_wake_context, render, render_inbox
-from plato.executor import Executor, StopRun
+from plato.channels import Channel
+from plato.chat import Chat
+from plato.context import (
+    build_system_prompt,
+    build_tool_schema,
+    build_wake_context,
+    render,
+    render_inbox,
+)
+from plato.inbox import Event, Inbox
+from plato.executor import Executor, StopRun, uncaptured
 from plato.model import Model
+from plato.should_respond import ArtifactView, Decision, Participant, Policy, should_respond
 from plato.tools import ToolRegistry, default_registry
-from plato.workspace import Workspace
+from plato.usage import Limits, Usage
+from plato.workspace import InboxItem, Workspace
 
 
 @dataclass
@@ -48,11 +60,16 @@ class Config:
 
 @dataclass
 class WakeResult:
-    outcome: str  # stopped | stop_guard_exhausted | budget_exhausted | stuck
+    outcome: str  # stopped | stop_guard_exhausted | budget_exhausted | stuck | error | over_limit
     steps: int
-    replies: list[str] = field(default_factory=list)
+    actions: list[dict] = field(default_factory=list)  # what the agent did in each channel
     summary: str = ""
     trace_path: Path | None = None
+
+    @property
+    def replies(self) -> list[str]:
+        """What the agent said in chat on this wake."""
+        return [a["text"] for a in self.actions if a["channel"] == "chat"]
 
 
 def trim_history(messages: list[dict], keep: int) -> list[dict]:
@@ -68,6 +85,11 @@ def trim_history(messages: list[dict], keep: int) -> list[dict]:
     return [messages[0]] + messages[cut:]
 
 
+def _default_label(ev: Event) -> str:
+    what = ev.op or ev.surface
+    return f"{what} on {ev.artifact_id}"
+
+
 _TAGS = re.compile(r"<(script|style)[^>]*>.*?</\1>|<[^>]+>", re.DOTALL | re.IGNORECASE)
 
 
@@ -80,45 +102,141 @@ class Agent:
         config: Config | None = None,
         tools: ToolRegistry | None = None,
         identity: str = "",
-        on_reply: Callable[[str], None] | None = None,
+        channels: list[Channel] | None = None,
+        chat: bool | Chat = True,
+        policy: Policy | None = None,
+        limits: Limits | None = None,
+        usage_file: str | Path | None = None,
+        agent_id: str = "agent",
+        human_id: str = "user",
         on_event: Callable[[str, dict], None] | None = None,
     ) -> None:
         self.ws = workspace if isinstance(workspace, Workspace) else Workspace(workspace)
         self.model = model
         self.cfg = config or Config()
-        self.on_reply = on_reply
         self.on_event = on_event
+        self._trace_file: Path | None = None
+        # Events the gate let through, waiting for a wake. A file, so it survives restarts.
+        self.inbox = Inbox(self.ws.root / "inbox.jsonl")
+        self.agent_id, self.human_id = agent_id, human_id
+        # per-wake state, read by channels
+        self._actions: list[dict] = []
+        self._live: set[str] | None = None  # channels the current wake's input arrived through
+        self.busy = False  # True while a wake is running (for UIs: "thinking…")
+        self._consumed: list[Event] = []  # inbox items this wake took
+        self.error_streak = 0             # consecutive wakes that failed (model down, bad key…)
+        # Spend limits, checked before every model call; usage persists in the workspace.
+        self.usage = Usage(Path(usage_file) if usage_file else self.ws.root / "usage.json", limits)
+        self._limit_noticed: str | None = None  # the day we last told the person
+        self._gate_log: list[dict] = []  # gate decisions since the last wake, for its trace
         self.registry = self._builtin_tools()
         self.registry.extend(default_registry)
         if tools is not None:
             self.registry.extend(tools)
+        # Channels: every way in and out. Chat is one of them, installed by
+        # default (pass chat=False for an agent that only works through others).
+        self.channels: dict[str, Channel] = {}
+        if chat:
+            channels = [chat if isinstance(chat, Chat) else Chat(), *(channels or [])]
+        for ch in channels or []:
+            ch.bind(self)
+            self.channels[ch.name] = ch
+            ch_tools = ch.tools()
+            if ch_tools is not None:
+                self.registry.extend(ch_tools)
+        # The gate's rules: the base policy (empty by default), then each
+        # channel's rules for its own events. First match wins.
+        self.policy = (policy or Policy()).with_rules(
+            *(r for ch in self.channels.values() for r in ch.gate_rules))
         self.system_prompt = build_system_prompt(identity)
         self.tool_schema = build_tool_schema(self.registry.describe())
         # circuit-breaker state (in memory; a restart is a natural reset)
         self._breaker_sig: tuple | None = None
         self._no_progress_wakes = 0
         self._breaker_tripped = False
-        # per-wake
-        self._replies: list[str] = []
-        self._trace_file: Path | None = None
 
     # ── public API ───────────────────────────────────────────────────────
-    def send(self, text: str, label: str = "User says") -> None:
-        """Drop an event into the inbox. It does not wake the agent by itself."""
-        self.ws.inbox_append(text, label)
+    @property
+    def chat(self) -> Chat:
+        if "chat" not in self.channels:
+            raise RuntimeError("this agent has no chat channel (built with chat=False)")
+        return self.channels["chat"]
+
+    @property
+    def thread(self) -> str:
+        return self.chat.thread
+
+    def send(self, text: str) -> Event:
+        """Shortcut for `agent.chat.send(text)`. Delivers it; `wake()` runs."""
+        return self.chat.send(text)
+
+    def deliver(self, event: Event) -> Decision:
+        """Hand the agent an event. The gate decides on the spot whether it's
+        worth a wake: if so it goes into the inbox, if not it is only observed.
+        Channels call this from `receive()`; you rarely need it directly."""
+        decision = should_respond(Participant(self.agent_id), event.as_gate_input(),
+                                  ArtifactView(event.artifact_type), self.policy)
+        record = self._gate_record(event, decision)
+        self._gate_log.append(record)
+        if self.on_event:  # observers see every gate decision right away, woken or not
+            with uncaptured():
+                self.on_event("gate", record)
+        if decision:
+            event.reply_surface, event.reason = decision.surface, decision.reason
+            self.inbox.add(event)
+        return decision
+
+    def pending_inbox(self) -> list[InboxItem]:
+        """What this agent hasn't handled yet."""
+        return [self._inbox_item(ev) for ev in self.inbox.pending()]
 
     def wake(self, force: bool = False) -> WakeResult | None:
         """Run one wake if there is anything in the inbox (or `force` and there
         are active todos). Returns None if the agent stays dormant."""
-        inbox = self.ws.pending_inbox()
+        inbox = self.pending_inbox()
         if not inbox and not (force and self.ws.active_todos()):
             return None
+        over = self.usage.exceeded()
+        if over:  # leave the inbox untouched: it's handled once there's budget again
+            self._limit_reached(over, started=False)
+            return WakeResult("over_limit", 0, summary=over)
         return self._run(inbox)
+
+    def serve(self, stop: threading.Event | None = None, poll: float = 2.0) -> None:
+        """Run always-on: dormant until something arrives in the inbox, then
+        wake. Messages that arrive *during* a wake are delivered into it at the
+        next step, so a person can keep typing while the agent works. Run it in
+        a thread and set `stop` to end it."""
+        stop = stop or threading.Event()
+        while not stop.is_set():
+            seen = self.inbox.version  # before checking, so nothing slips between
+            result = self.wake()
+            if result is None:
+                self.inbox.wait(seen, timeout=poll)
+            elif result.outcome == "error":
+                # Back off instead of hammering a provider that is down: 5s, 10s, … 5 min.
+                stop.wait(min(5 * 2 ** (self.error_streak - 1), 300))
+            elif result.outcome == "over_limit":
+                stop.wait(60)  # nothing to do until the limit resets (or is raised)
 
     # ── the loop ─────────────────────────────────────────────────────────
     def _run(self, inbox) -> WakeResult:
+        self.busy = True
+        self._consumed = []
+        try:
+            result = self._run_inner(inbox)
+            self.error_streak = 0
+            return result
+        except Exception as e:  # a failed wake must not kill an always-on agent
+            return self._failed(e)
+        finally:
+            self.busy = False
+            self._live = None
+            self._trace_file = None  # events between wakes don't belong to the last wake's trace
+
+    def _run_inner(self, inbox) -> WakeResult:
         cfg, ws = self.cfg, self.ws
-        self._replies = []
+        self._actions = []
         self._trace_file = ws.traces / f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}.jsonl"
 
         sig = self._todo_signature()
@@ -126,12 +244,19 @@ class Agent:
             self._breaker_sig, self._no_progress_wakes, self._breaker_tripped = sig, 0, False
         budget = min(cfg.breaker_paused_steps, cfg.max_steps) if self._breaker_tripped else cfg.max_steps
 
-        context = build_wake_context(ws, inbox)
+        shown = {i.id for i in inbox}
+        standing = [c for c in (ch.context(shown) for ch in self.channels.values()) if c]
+        context = build_wake_context(ws, inbox, channels=self.channels, standing=standing)
+        # No input (continuing open todos) → nothing to answer, nothing held back.
+        self._live = self._live_channels(inbox) if inbox else None
         messages = [{"role": "system", "content": self.system_prompt}, {"role": "user", "content": context}]
         if self._no_progress_wakes:
             messages.append({"role": "user", "content": render(
                 "correction_circuit_breaker", WAKES=self._no_progress_wakes)})
-        ws.consume_inbox({i.id for i in inbox})
+        self._consumed += self.inbox.take({i.id for i in inbox})
+        for record in self._gate_log:  # into this wake's trace (observers already saw them)
+            self._trace("gate", record)
+        self._gate_log = []
         self._emit("wake", context=context, budget=budget, inbox=len(inbox))
 
         executor = Executor(self.registry.namespace(), cfg.output_cap)
@@ -145,10 +270,13 @@ class Agent:
             step += 1
             used += 1
             if step > 1:
-                arrived = ws.pending_inbox()
+                arrived = self.pending_inbox()
                 if arrived:
-                    ws.consume_inbox({i.id for i in arrived})
-                    messages.append({"role": "user", "content": render("mid_run_message", ITEMS=render_inbox(arrived))})
+                    self._consumed += self.inbox.take({i.id for i in arrived})
+                    if self._live is not None:  # newly addressed channels go live
+                        self._live = self._live | self._live_channels(arrived)
+                    items = render_inbox(arrived, self.channels)
+                    messages.append({"role": "user", "content": render("mid_run_message", ITEMS=items)})
                     self._emit("mid_run_inbox", items=len(arrived))
                     used, warned, had_inbox = 1, False, True  # new input buys a fresh budget
             if not warned and wrap_at > 0 and budget - used < wrap_at:
@@ -157,23 +285,33 @@ class Agent:
                 self._emit("guard", name="budget_wrap_up", steps_left=budget - used + 1)
 
             messages = trim_history(messages, cfg.history_max_messages)
+            over = self.usage.exceeded()
+            if over:  # checked before every model call, so a long run can't blow through it
+                self._limit_reached(over, started=True)
+                ws.log(f"(stopped mid-run: {over})")
+                self._emit("end", outcome="over_limit")
+                return self._result("over_limit", step, over)
             turn = self.model.complete(messages, self.tool_schema)
+            self.usage.record(turn.usage)
             if turn.code is None:
-                messages.append({"role": "assistant", "content": turn.text or ""})
+                messages.append({"role": "assistant", "content": turn.text or "",
+                                 **({"_native": turn.native} if turn.native else {})})
                 messages.append({"role": "user", "content": render("nudge_no_tool_call")})
                 self._emit("no_tool_call", text=turn.text)
                 continue
 
-            replies_before = len(self._replies)
+            actions_before = len(self._actions)
             result = executor.run(turn.code)
-            sent = len(self._replies) - replies_before
             out = result.output or "(no output)"
-            if sent:
-                out += f"\n[{sent} reply(s) delivered to the user]"
-            messages.append({"role": "assistant", "content": turn.text or None, "tool_calls": [{
+            for a in self._actions[actions_before:]:
+                out += f"\n[delivered via {a['channel']}]"
+            assistant = {"role": "assistant", "content": turn.text or None, "tool_calls": [{
                 "id": turn.call_id, "type": "function",
                 "function": {"name": "run", "arguments": json.dumps({"thoughts": turn.thoughts, "code": turn.code})},
-            }]})
+            }]}
+            if turn.native:
+                assistant["_native"] = turn.native  # private: adapters strip "_" keys they don't own
+            messages.append(assistant)
             messages.append({"role": "tool", "tool_call_id": turn.call_id, "content": out})
             self._emit("step", step=step, thoughts=turn.thoughts, code=turn.code,
                        status=result.status, output=result.output, usage=turn.usage)
@@ -182,7 +320,8 @@ class Agent:
                 continue
 
             # ── stop requested: apply the guards ──
-            if step == 1 and had_inbox and not self._replies and not ws.non_terminal_todos():
+            answered = bool(self._actions)
+            if step == 1 and had_inbox and not answered and not ws.non_terminal_todos():
                 rejections += 1
                 messages.append({"role": "user", "content": render("correction_planning_guard")})
                 self._emit("guard", name="silent_stop")
@@ -223,7 +362,7 @@ class Agent:
             for t in stuck:
                 ws.set_todo_status(t.position, "blocked", "paused: no progress after repeated attempts")
             self._breaker_sig = self._todo_signature()
-            self._deliver(
+            self._notify(
                 f"I've paused: I made no progress on {len(stuck)} item(s) after "
                 f"{self._no_progress_wakes} attempts. Tell me what to change and I'll pick it back up."
             )
@@ -235,40 +374,95 @@ class Agent:
         self._emit("end", outcome="budget_exhausted", no_progress_wakes=self._no_progress_wakes)
         return self._result("budget_exhausted", step)
 
+    def _limit_reached(self, reason: str, started: bool) -> None:
+        self._emit("over_limit", reason=reason, mid_run=started)
+        today = datetime.now().date().isoformat()
+        if self._limit_noticed != today:  # once a day, not on every message
+            self._limit_noticed = today
+            self._notify(f"I've paused: {reason}. "
+                         + ("I stopped partway; " if started else "")
+                         + "new messages will wait until the limit resets or is raised.")
+
+    def _failed(self, error: Exception) -> WakeResult:
+        """A wake crashed (usually the model call: bad key, provider down).
+        If the agent hadn't acted yet, its input goes back to the inbox to be
+        retried; if it had, retrying would repeat what it already did, so the
+        input stays handled. Either way the person hears about it once."""
+        self.error_streak += 1
+        detail = f"{type(error).__name__}: {error}"[:300]
+        retry = not self._actions and bool(self._consumed)
+        if retry:
+            self.inbox.put_back(self._consumed)
+        self._emit("error", error=detail, retrying=retry, streak=self.error_streak)
+        self.ws.log(f"(wake failed: {detail})")
+        if self.error_streak == 1:
+            self._notify("I ran into a problem and couldn't finish: "
+                         f"{detail}. " + ("I'll retry shortly." if retry else "Please check and ask me again."))
+        return self._result("error", 0, detail)
+
     # ── helpers ──────────────────────────────────────────────────────────
     def _result(self, outcome: str, steps: int, summary: str = "") -> WakeResult:
-        return WakeResult(outcome, steps, list(self._replies), summary, self._trace_file)
+        self._live = None
+        return WakeResult(outcome, steps, list(self._actions), summary, self._trace_file)
+
+    def _inbox_item(self, ev: Event) -> InboxItem:
+        """Turn an event into what the model sees. The gate's route picks the
+        channel that answers: one named by the rule, or the one owning the
+        artifact type. The label comes from where the event came from, which
+        can differ (a file appearing, answered in chat)."""
+        route = ev.reply_surface
+        channel = self.channels.get(route) or self._owner(route)
+        origin = self._owner(ev.artifact_type) or channel
+        label = (origin.label(ev) if origin else None) or ev.payload.get("label") or _default_label(ev)
+        meta = channel.meta(ev) if channel else {}
+        ts = datetime.fromisoformat(ev.created_at).astimezone().strftime("%H:%M")
+        return InboxItem(ev.event_id, ts, label, ev.text, channel.name if channel else None, meta)
+
+    def _owner(self, artifact_type: str | None) -> Channel | None:
+        return next((c for c in self.channels.values() if artifact_type in c.artifact_types), None)
 
     def _todo_signature(self) -> tuple:
         return tuple(t.title for t in self.ws.non_terminal_todos())
 
-    def _deliver(self, message: str) -> None:
-        self._replies.append(message)
-        self._emit("reply", text=message)
-        if self.on_reply:
-            self.on_reply(message)
+    def _live_channels(self, items: list[InboxItem]) -> set[str]:
+        """Channels this input arrived through. An item no channel owns makes
+        every channel live (there's no better place to answer it)."""
+        if any(i.channel is None for i in items):
+            return set(self.channels)
+        return {i.channel for i in items}
 
-    def _emit(self, kind: str, **data) -> None:
+    def _withheld(self, channel: Channel) -> bool:
+        """Is `channel` held back on this wake? Only for channels that answer
+        only when asked, and only while a wake is running on some input."""
+        return channel.answer_only_when_asked and self._live is not None and channel.name not in self._live
+
+    def _notify(self, text: str) -> None:
+        """The harness telling the person something (not the model speaking)."""
+        if not any(ch.notify(text) for ch in self.channels.values()):
+            self._emit("notify_undelivered", text=text)
+
+    def _gate_record(self, ev: Event, decision: Decision) -> dict:
+        return {"event": ev.event_id, "surface": ev.surface, "op": ev.op, "artifact": ev.artifact_id,
+                "actor": ev.actor_id, "participant": self.agent_id,
+                "respond": decision.respond, "reason": decision.reason}
+
+    def _trace(self, kind: str, data: dict) -> None:
         if self._trace_file is not None:
             rec = {"ts": datetime.now().isoformat(timespec="seconds"), "kind": kind, **data}
             with self._trace_file.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, default=str) + "\n")
+
+    def _emit(self, kind: str, **data) -> None:
+        if kind == "channel_reply":
+            self._actions.append({"channel": data["channel"], "artifact": data.get("artifact"),
+                                  "text": data.get("text", "")})
+        self._trace(kind, data)
         if self.on_event:
-            self.on_event(kind, data)
+            with uncaptured():  # an observer's prints belong on screen, not in the agent's output
+                self.on_event(kind, data)
 
     def _builtin_tools(self) -> ToolRegistry:
         reg, ws = ToolRegistry(), self.ws
-
-        @reg.tool(group="Talk & lifecycle")
-        def reply(message: str) -> None:
-            """Send a message to the user (non-blocking)."""
-            self._deliver(str(message))
-
-        @reg.tool(group="Talk & lifecycle")
-        def ask_user(question: str) -> str:
-            """Ask the user a question; then mark_todo_blocked() the item that waits on it."""
-            self._deliver(str(question))
-            return "Question sent. Park the item that depends on it with mark_todo_blocked(N, reason)."
 
         @reg.tool(group="Talk & lifecycle")
         def stop(summary: str = "") -> None:
