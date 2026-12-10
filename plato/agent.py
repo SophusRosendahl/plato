@@ -22,6 +22,7 @@ model's. The guarantees, each of which exists because of a real failure:
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import threading
@@ -46,6 +47,7 @@ from plato.executor import Executor, StopRun, uncaptured
 from plato.memory import Memory, Recall
 from plato.model import Model
 from plato.schedule import Schedule, Schedules
+from plato.skills import Skills
 from plato.should_respond import ArtifactView, Decision, Participant, Policy, should_respond
 from plato.tools import ToolRegistry
 from plato.usage import Limits, Usage
@@ -117,6 +119,7 @@ class Agent:
         human_id: str = "user",
         on_event: Callable[[str, dict], None] | None = None,
         recall: Recall | None = None,
+        skills: list[str | Path] | None = None,
     ) -> None:
         self.ws = workspace if isinstance(workspace, Workspace) else Workspace(workspace)
         self.model = model
@@ -129,6 +132,9 @@ class Agent:
         self.schedules = Schedules(self.ws.root / "schedules.json")
         # Core memory (always shown) + saved facts and the workspace (searched on demand).
         self.memory = Memory(self.ws, recall, self.cfg.core_memory_chars)
+        # Skills: the library you ship (read-only) plus the agent's own, in skills/.
+        self.skills = Skills(self.ws.root / "skills", skills)
+        self._env: dict | None = None  # the running wake's namespace (use_skill loads into it)
         self.agent_id, self.human_id = agent_id, human_id
         # per-wake state, read by channels
         self._actions: list[dict] = []
@@ -283,6 +289,7 @@ class Agent:
         finally:
             self.busy = False
             self._live = None
+            self._env = None
             self._trace_file = None  # events between wakes don't belong to the last wake's trace
 
     def _run_inner(self, inbox) -> WakeResult:
@@ -297,6 +304,9 @@ class Agent:
 
         shown = {i.id for i in inbox}
         standing = [c for c in (ch.context(shown) for ch in self.channels.values()) if c]
+        skills = self.skills.render()
+        if skills:
+            standing.append("--- skills ---\n" + skills)
         upcoming = self.schedules.render()
         if upcoming:
             standing.append("--- schedules (upcoming) ---\n" + upcoming)
@@ -315,6 +325,7 @@ class Agent:
         self._emit("wake", context=context, budget=budget, inbox=len(inbox))
 
         executor = Executor(self.registry.namespace(), cfg.output_cap)
+        self._env = executor.env
         progress_start = ws.progress
         had_inbox = bool(inbox)
         wrap_at = min(cfg.wrap_up_steps, budget // 3)
@@ -455,6 +466,30 @@ class Agent:
             self._notify("I ran into a problem and couldn't finish: "
                          f"{detail}. " + ("I'll retry shortly." if retry else "Please check and ask me again."))
         return self._result("error", 0, detail)
+
+    def _use_skill(self, name: str) -> str:
+        skill = self.skills.get(name)
+        path = skill.path / "skill.py"
+        if not path.is_file():
+            return f"[skill {name!r} has no code] read_skill({name!r}) for its instructions"
+        if self._env is None:
+            raise RuntimeError("use_skill() only works while the agent is running")
+        module = dict(self._env)  # skill code can call the agent's tools
+        exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), module)
+        loaded, refused = [], []
+        for key, fn in module.items():
+            if key.startswith("_") or not inspect.isfunction(fn) or fn.__code__.co_filename != str(path):
+                continue
+            if key in self.registry.namespace():
+                refused.append(key)
+                continue
+            self._env[key] = fn
+            doc = (inspect.getdoc(fn) or "").split("\n")[0]
+            loaded.append(f"  {key}{inspect.signature(fn)}" + (f"  {doc}" if doc else ""))
+        out = f"loaded from skill {name!r}:\n" + ("\n".join(loaded) or "  (no public functions)")
+        if refused:
+            out += f"\n[not loaded, would hide a tool of the same name: {', '.join(refused)}]"
+        return out
 
     # ── helpers ──────────────────────────────────────────────────────────
     def _result(self, outcome: str, steps: int, summary: str = "") -> WakeResult:
@@ -651,6 +686,35 @@ class Agent:
         def forget(ref: str) -> str:
             """Drop a saved fact by its id (m-…), or a core-memory line by part of its text."""
             return self.memory.forget(ref)
+
+        @reg.tool(group="Skills")
+        def read_skill(name: str, file: str | None = None) -> str:
+            """Read a skill's instructions (or one of its files) before doing a task it covers."""
+            skill = self.skills.get(name)
+            if file:
+                return skill.read(file)
+            files = skill.files()
+            listing = f"\n\n(files in this skill: {', '.join(files)}; read_skill({name!r}, file))" if files else ""
+            return skill.instructions() + listing
+
+        @reg.tool(group="Skills")
+        def use_skill(name: str) -> str:
+            """Load a skill's code (its skill.py) so its functions are ready to call."""
+            return self._use_skill(name)
+
+        @reg.tool(group="Skills")
+        def write_skill(name: str, description: str, instructions: str, code: str | None = None) -> str:
+            """Save know-how you'll need again as a skill.
+
+            Args:
+                name: Lowercase words joined by hyphens, e.g. "split-bill".
+                description: One line: what it does and when to use it. This is all you'll see of it on later wakes.
+                instructions: Markdown steps, written for someone who has never seen this task.
+                code: Optional Python defining functions; use_skill(name) loads them later.
+            """
+            skill = self.skills.write(name, description, instructions, code)
+            self.ws.note_write()
+            return f"saved skill {skill.name!r}" + (" with code" if code else "")
 
         @reg.tool(group="Web")
         def web_fetch(url: str, max_chars: int = 8000) -> str:

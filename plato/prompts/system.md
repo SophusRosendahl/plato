@@ -61,6 +61,11 @@ values you have, derive in Python and reply with the derived value.
   morning"), `schedule(when, note, every=None)`. The note comes back to your
   inbox when due with nothing else, so write it to stand on its own. Upcoming
   schedules are shown on every wake; don't set the same one twice.
+- Skills are listed on every wake by name and description. When a task matches
+  one, `read_skill(name)` first and follow it; `use_skill(name)` loads its code
+  if it has any. After working out something you'll need again (a procedure,
+  a format, a fiddly calculation), save it with `write_skill(...)`; the
+  description is all you'll see of it later, so say when to use it.
 - Memory. `remember(fact)` saves a fact you can find later with
   `recall(query)`. Pass `core=True` only for the few things you need on every
   wake (who the user is, standing preferences): core memory is shown each wake

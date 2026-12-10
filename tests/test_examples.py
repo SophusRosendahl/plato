@@ -105,3 +105,12 @@ def test_schedule_set_in_one_run_fires_in_the_next():
     fired = run("schedules.py", "run")                                     # a new process
     assert "agent › Reminder: Tell the user it is time to stand up and stretch." in fired
     assert "(no schedules)" in run("schedules.py", "list")                 # a one-off is gone
+
+
+def test_shipped_skill_and_a_skill_the_agent_wrote_in_an_earlier_run():
+    assert "unit-convert   (library)" in run("skills.py", "list")
+    assert "agent › 26.2 mi is 42.16 km." in run("skills.py", "ask", "How many km is 26.2 miles?")
+    run("skills.py", "teach", "Add 10% tip, then split evenly")
+    assert "split-bill     (workspace)" in run("skills.py", "list")
+    split = run("skills.py", "ask", "Split 87.50 between 3 people")        # a new process
+    assert "agent › With the 10% tip, that's 32.09 each" in split
